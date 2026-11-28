@@ -1261,7 +1261,7 @@ function _safe_C(x)
 end
 
 # dV/dE for standard matter interactions (SI) — same structure as V but without the E factor
-function compute_dVdE(layer, anti, interaction::SI, ::Val{3})
+function compute_dVdE(layer, anti, interaction::SI, params::NamedTuple, ::Val{3})
     ve = A * 1e9
     if anti
         d1 = ve * (-2 * layer.p_density + layer.n_density)
@@ -1275,7 +1275,7 @@ function compute_dVdE(layer, anti, interaction::SI, ::Val{3})
 end
 
 # Generic fallback for non-SMatrix sizes
-function compute_dVdE(layer, anti, interaction::SI, ::Val{N}) where N
+function compute_dVdE(layer, anti, interaction::SI, params::NamedTuple, ::Val{N}) where N
     ve = A * 1e9
     dVdE = zeros(typeof(ve), N, N)
     if anti
@@ -1290,6 +1290,76 @@ function compute_dVdE(layer, anti, interaction::SI, ::Val{N}) where N
         end
     end
     dVdE
+end
+
+# dVdE for Non-Standard Interactions (NSI_standard parametrization) — same structure as V but without the E factor
+# TOBEDONE!!!
+function compute_dVdE(layer, anti, interaction::NSI_Standard, params::NamedTuple, ::Val{3})
+    a = A * layer.p_density * 2 * 1e9
+    ε_eμ = params.ε_eμ_abs * cis(params.δ_eμ)
+    ε_eτ = params.ε_eτ_abs * cis(params.δ_eτ)
+    ε_μτ = params.ε_μτ_abs * cis(params.δ_μτ)
+
+    dHdE = a * @SMatrix [
+        1 + params.Δ_eμ   ε_eμ          ε_eτ;
+        conj(ε_eμ)        0.0           ε_μτ;
+        conj(ε_eτ)        conj(ε_μτ)    params.Δ_τμ
+    ]
+    #H(ν) = H_vac + H_NSI ; H(̄ν) = [H_vac - H_NSI]* 
+    if anti 
+        #H_vac is already conjugated in propagate() 
+        dHdE = -1 * conj(dHdE)
+    end
+
+    dHdE
+end
+
+function compute_dVdE(layer, anti, interaction::NSI, params::NamedTuple, ::Val{3})  
+    a = A * layer.p_density * 2  * 1e9
+    ε_eμ = complex(params.ε_eμ_re, params.ε_eμ_im)
+    ε_eτ = complex(params.ε_eτ_re, params.ε_eτ_im)
+    ε_μτ = complex(params.ε_μτ_re, params.ε_μτ_im)
+
+    dHdE = a * @SMatrix [
+        params.ε_ee     ε_eμ          ε_eτ;
+        conj(ε_eμ)      params.ε_μμ   ε_μτ;
+        conj(ε_eτ)      conj(ε_μτ)    params.ε_ττ
+    ]
+        
+    ve = A * 1e9
+    if anti
+        d1 = ve * (-2 * layer.p_density + layer.n_density)
+        dn = ve * layer.n_density
+        dHdE = -1 * conj(dHdE)
+    else
+        d1 = ve * (2 * layer.p_density - layer.n_density)
+        dn = ve * (-layer.n_density)
+    end
+    z=zero(d1)
+    dH_matdE = @SMatrix [d1 z z; z dn z; z z dn]
+    Hermitian(dHdE + dH_matdE)
+end
+
+# dV/dE of NSI_GMP: the whole potential is linear in E, so this is the potential of `compute_matter_matrices` (SMatrix
+# method, same δ_NS convention) without the factor E
+function compute_dVdE(layer, anti, interaction::NSI_GMP, params::NamedTuple, ::Val{3})
+    a = A * layer.p_density * 2 * 1e9
+
+    R12 = SMatrix{3,3}(cos(params.ϕ_12), -sin(params.ϕ_12), 0.0, sin(params.ϕ_12), cos(params.ϕ_12), 0.0, 0.0, 0.0, 1.0)
+    R13 = SMatrix{3,3}(cos(params.ϕ_13), 0.0, -sin(params.ϕ_13), 0.0, 1.0, 0.0, sin(params.ϕ_13), 0.0, cos(params.ϕ_13))
+    R23 = SMatrix{3,3}(1.0, 0.0, 0.0, 0.0, cos(params.ϕ_23), -sin(params.ϕ_23) * cis(-params.δ_NS), 0.0, sin(params.ϕ_23) * cis(params.δ_NS), cos(params.ϕ_23))
+    U = R12 * R13 * R23
+    Q = SMatrix{3,3}(cis(params.α_1), 0.0, 0.0, 0.0, cis(params.α_2), 0.0, 0.0, 0.0, cis(-(params.α_1 + params.α_2)))
+    D = a * SMatrix{3,3}(params.ε_1, 0.0, 0.0, 0.0, params.ε_2, 0.0, 0.0, 0.0, 0.0)
+    dHdE = Q * U * D * U' * Q'
+
+    #H(ν) = H_vac + H_NSI ; H(̄ν) = [H_vac - H_NSI]*
+    if anti
+        #H_vac is already conjugated in propagate()
+        dHdE = -1 * conj(dHdE)
+    end
+
+    dHdE
 end
 
 # Compute (S̄, K_E, K_Θ) for a single constant-density layer
@@ -1425,11 +1495,28 @@ end
 _val_nflav(::StaticMatrix{N,N}) where N = Val(N)
 _val_nflav(H::AbstractMatrix) = Val(size(H, 1))
 
-function matter_osc_per_e(H_eff, e, layers, paths, anti, propagation::Spray, interaction::SI,
+#=function matter_osc_per_e(H_eff, e, layers, paths, anti, propagation::Spray, interaction::SI,
                            eigen_method::EigenMethod=DefaultEigen();
                            Delta_E=zero(e), Delta_h=zero(e), dldh_all=nothing)
     matter_matrices = [compute_matter_matrices(H_eff, e, layer, anti, interaction, eigen_method) for layer in layers]
     spray_data = [compute_dVdE(layer, anti, interaction, _val_nflav(H_eff)) for layer in layers]
+
+    n_paths = length(paths)
+    p = stack(map(1:n_paths) do idx
+        path = paths[idx]
+        dldh_path = dldh_all !== nothing ? dldh_all[idx] : zeros(length(path))
+        S, K_E, K_Theta = osc_reduce(matter_matrices, spray_data, path, e, propagation, dldh_path)
+        spray_average(S, K_E, K_Theta, Delta_E, Delta_h, propagation.averaging, eigen_method)
+    end)
+end =#
+###TOBEDONE!!!!
+function matter_osc_per_e(H_eff, e, layers, paths, anti, propagation::Spray, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP},
+                           params::NamedTuple, eigen_method::EigenMethod=DefaultEigen();
+                           Delta_E=zero(e), Delta_h=zero(e), dldh_all=nothing)
+    matter_matrices = [compute_matter_matrices(H_eff, e, layer, anti, interaction, params, eigen_method) for layer in layers]
+    
+    #compute dV/dE only defined for SI ? Do we need to implement it for NSI?
+    spray_data = [compute_dVdE(layer, anti, interaction, params, _val_nflav(H_eff)) for layer in layers]
 
     n_paths = length(paths)
     p = stack(map(1:n_paths) do idx
@@ -1773,7 +1860,7 @@ function _spray_dldh(paths, layers)
     end
 end
 
-function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{Layer}, propagation::Spray, interaction::Union{SI, NSI}, anti::Bool, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
+function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{Layer}, propagation::Spray, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP}, anti::Bool, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
     H_eff = U * Diagonal(h) * adjoint(U)
     # Production height: only first (atmosphere) section varies.
     # dL/dh = 1/cos(α) where α is the angle between the path and the radial
@@ -1781,7 +1868,7 @@ function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{L
     # sides R_atm, R_det, L_atm):
     #   cos(α) = (R_atm² + L_atm² - R_det²) / (2·R_atm·L_atm)
     dldh = _spray_dldh(paths, layers)
-    p = stack(map((e, de) -> matter_osc_per_e(H_eff, e, layers, paths, anti, propagation, interaction, eigen_method; Delta_E=de, Delta_h=propagation.σ_h, dldh_all=dldh), E, propagation.σ_E .* E))
+    p = stack(map((e, de) -> matter_osc_per_e(H_eff, e, layers, paths, anti, propagation, interaction, params, eigen_method; Delta_E=de, Delta_h=propagation.σ_h, dldh_all=dldh), E, propagation.σ_E .* E))
     permutedims(p, (1, 2, 4, 3))
 end
 
