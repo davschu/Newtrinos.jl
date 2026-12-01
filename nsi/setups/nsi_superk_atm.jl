@@ -9,15 +9,20 @@ function setup(; ftype = Float64)
 
     ### PHYSICS AND EXPERIMENTS ###
 
+    # Spray propagation: sigma_E matched to logE grid for Nyquist (no aliasing),
+    # sigma_h = 10 km atmospheric production height uncertainty
+    dlogE = 4.0 / 200.0  # logE grid step
+    sigma_E = 10.0^dlogE - 1.0  # ~ 0.047, fractional energy smearing
+    propagation = Newtrinos.osc.Spray(averaging=:gaussian, σ_E=sigma_E, σ_h=10.0)
     osc = Newtrinos.osc.configure(
         Newtrinos.osc.OscillationConfig(
-            flavour     = Newtrinos.osc.ThreeFlavour(),
             interaction = Newtrinos.osc.NSI_Standard(), 
+            propagation = propagation, # use Spray propagation (same as in the Super-K configuration)
             eigen_method = Newtrinos.BargerEigen() # 3x faster than the default method
         )
     )
-    atm_flux     = Newtrinos.atm_flux.configure(Newtrinos.atm_flux.AtmFluxConfig(systematics_model=Newtrinos.atm_flux.BarrEnergyBands()))
-    earth_layers = Newtrinos.earth_layers.configure(Newtrinos.earth_layers.PREM_discontinuities())
+    atm_flux     = Newtrinos.atm_flux.configure(Newtrinos.atm_flux.AtmFluxConfig(nominal_model=Newtrinos.atm_flux.HKKM("kam-ally-20-01-mtn-solmin.d"), systematics_model=Newtrinos.atm_flux.BarrEnergyBands()))
+    earth_layers = Newtrinos.earth_layers.configure(Newtrinos.earth_layers.VariableDensity())
     xsec         = Newtrinos.xsec.configure(Newtrinos.xsec.H2O_PCA())
     physics      = (; osc, atm_flux, earth_layers, xsec)
     experiments  = (; deepcore = Newtrinos.super_k.configure(physics))
