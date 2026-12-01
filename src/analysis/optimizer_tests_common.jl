@@ -582,10 +582,34 @@ function _backend_bbo(counter, b, cfg, budget, rng)
 end
 
 """
+    _search_box(b, name, box) -> bounds
+
+The bounds `b` (from `extract_bounds`) with a finite search box for a global optimizer: a free parameter whose prior has an infinite side
+(an untruncated Normal, ...) gets `mean ∓ box·std` on that side (a finite side is kept); the start `x0_vec` is clamped into the box.
+Only the global stage searches in this box, the local stages after it use the full prior. Needs a scalar (univariate) prior for such a parameter.
+"""
+function _search_box(b, name, box)
+    (box isa Real && box > 0) || error("global optimizer '$name': the setting box must be a positive number (σ units), got $box")
+    lo, hi = copy(b.lo_vec), copy(b.hi_vec)
+    for (j, d) in enumerate(b.free_dists)
+        (isfinite(lo[j]) && isfinite(hi[j])) && continue
+        d isa Distributions.UnivariateDistribution ||
+            error("global optimizer '$name' needs finite bounds for every free parameter; parameter $j has an infinite prior range and is not a scalar distribution ($(typeof(d)))")
+        μ, σ = Float64(mean(d)), Float64(std(d))
+        (isfinite(μ) && isfinite(σ) && σ > 0) ||
+            error("global optimizer '$name': cannot derive a search box for a prior with mean $μ and standard deviation $σ")
+        isfinite(lo[j]) || (lo[j] = μ - box * σ)
+        isfinite(hi[j]) || (hi[j] = μ + box * σ)
+    end
+    merge(b, (; lo_vec = lo, hi_vec = hi, x0_vec = clamp.(b.x0_vec, lo, hi)))
+end
+
+"""
     global_find_mle(likelihood, prior, params, name; budget=nothing, settings=(;), rng, objective="posterior",
                     return_trace=false)
 
-Gradient-free global search for the best point of the free parameters of `prior` (bounded box), using the registered
+Gradient-free global search for the best point of the free parameters of `prior` (in a bounded box: the prior's bounds, with `mean ∓ box·σ` (setting `box`, default 5)
+for an infinite side such as an untruncated Normal, see `_search_box`), using the registered
 `:global` optimizer `name` (`optim-pso`, `optim-sa`, `mh-pso`, `mh-de`, `mh-abc`, `bbo`, ... see `OPTIMIZERS`) with
 `settings` overriding its defaults. `budget` is the maximum number of objective evaluations (`nothing`: the
 optimizer's own limit, e.g. `iters` of `optim-pso`). Not seeded from `params` except that `optim-pso`/`optim-sa`
@@ -605,11 +629,10 @@ function global_find_mle(likelihood, prior, params, name::AbstractString; budget
     cfg = _merge_settings(name, entry, settings)
     isnothing(get(cfg, :evals, nothing)) || (budget = cfg.evals)   # `evals` (a setting of every global optimizer) overrides the default budget
     obj, b = make_objective(likelihood, prior, params; objective)
-    all(isfinite, b.lo_vec) && all(isfinite, b.hi_vec) ||
-        error("global optimizer '$name' needs finite bounds for every free parameter")
+    b_box = _search_box(b, name, get(cfg, :box, 5.0))   # finite search box for the global stage (infinite prior sides -> mean ∓ box·σ)
     counter = CountingObjective(obj, budget)
     info = try
-        entry.fn(counter, b, cfg, budget, rng)
+        entry.fn(counter, b_box, cfg, budget, rng)
     catch e
         e isa BudgetExhausted || rethrow(e)
         (; converged = missing, n_iters = missing, native = Float64[])
@@ -708,14 +731,14 @@ const _LBFGSB_DEFAULTS = (; iterations = 1000, reltol = 1e-7, m = 10, ad = :auto
 register_optimizer!("lbfgsb", :local, _local_lbfgsb, _LBFGSB_DEFAULTS)
 register_optimizer!("newtrinos", :local, _local_newtrinos, (;))
 register_optimizer!("ext",       :local, _local_ext,       (; iterations = 2000, g_tol = 1e-6))
-register_optimizer!("optim-pso", :global, _backend_optim_pso, (; particles = 20, iters = nothing, evals = nothing))
-register_optimizer!("optim-sa",  :global, _backend_optim_sa,  (; iters = nothing, evals = nothing))
-register_optimizer!("mh-pso", :global, _backend_mh_pso, (; N = 100, C1 = 2.0, C2 = 2.0, ω = 0.8, evals = nothing))
-register_optimizer!("mh-de",  :global, _backend_mh_de,  (; N = 100, F = 0.7, CR = 0.5, evals = nothing))
-register_optimizer!("mh-abc", :global, _backend_mh_abc, (; N = 50, Ne = nothing, No = nothing, limit = 10, evals = nothing))
-register_optimizer!("bbo",      :global, _backend_bbo, (; method = :adaptive_de_rand_1_bin_radiuslimited, population = nothing, evals = nothing))
-register_optimizer!("bbo-xnes",  :global, _backend_bbo, (; method = :xnes, population = nothing, evals = nothing))
-register_optimizer!("bbo-dxnes", :global, _backend_bbo, (; method = :dxnes, population = nothing, evals = nothing))
+register_optimizer!("optim-pso", :global, _backend_optim_pso, (; particles = 20, iters = nothing, evals = nothing, box = 5.0))
+register_optimizer!("optim-sa",  :global, _backend_optim_sa,  (; iters = nothing, evals = nothing, box = 5.0))
+register_optimizer!("mh-pso", :global, _backend_mh_pso, (; N = 100, C1 = 2.0, C2 = 2.0, ω = 0.8, evals = nothing, box = 5.0))
+register_optimizer!("mh-de",  :global, _backend_mh_de,  (; N = 100, F = 0.7, CR = 0.5, evals = nothing, box = 5.0))
+register_optimizer!("mh-abc", :global, _backend_mh_abc, (; N = 50, Ne = nothing, No = nothing, limit = 10, evals = nothing, box = 5.0))
+register_optimizer!("bbo",      :global, _backend_bbo, (; method = :adaptive_de_rand_1_bin_radiuslimited, population = nothing, evals = nothing, box = 5.0))
+register_optimizer!("bbo-xnes",  :global, _backend_bbo, (; method = :xnes, population = nothing, evals = nothing, box = 5.0))
+register_optimizer!("bbo-dxnes", :global, _backend_bbo, (; method = :dxnes, population = nothing, evals = nothing, box = 5.0))
 
 # A strategy is an ordered list of stages (spec strings); every stage starts from the result of the previous one. Kinds: seed (`random`, `manual`),
 # alias (`smseed`, `mle`; `lbfgsb` settings), global, local. Seed, alias and global stages may only be FIRST (see docs/src/README_optimizer_tests.md).
@@ -816,6 +839,20 @@ function _stage_record(label, params; llh = NaN, log_post = NaN)
     (; label, llh, log_post, params, converged = missing, n_iters = missing, n_calls = 0, time = 0.0, trace_evals = Int[], trace_best = Float64[])
 end
 
+# A fit under the null prior (smseed) has the tested parameters pinned and so lacks their prior density (e.g. -ln(width) of a Uniform), which the
+# later stages and the reference have: its log posterior (and trace) is then higher by that constant and would look better than the full fit.
+# Put the null stage on the posterior of the full prior: add logpdf(prior[k]) of the pinned tested parameters at their values.
+function _null_stage_on_full_prior(rec, prior, null_prior, objective)
+    objective == "posterior" || return rec
+    shift = 0.0
+    for k in keys(null_prior)
+        (_is_fixed(null_prior[k]) && !_is_fixed(prior[k])) || continue
+        shift += Float64(logpdf(prior[k], rec.params[k]))
+    end
+    (isfinite(shift) && shift != 0) || return rec
+    merge(rec, (; log_post = rec.log_post + shift, trace_best = rec.trace_best .- shift))   # the trace holds -log posterior
+end
+
 function _run_strategy(likelihood, prior, start, stages, strategy_label; rng, objective, null_prior, budget, local_defaults)
     cur = start
     records = NamedTuple[]
@@ -837,6 +874,7 @@ function _run_strategy(likelihood, prior, start, stages, strategy_label; rng, ob
                 start_here = _fix_conditioned(cur, null_prior)   # the null prior holds the tested parameters at their null values
             end
             rec = run_optimizer(with_local_defaults((; name = st.name, label = st.label, settings = st.settings), local_defaults), likelihood, stage_prior, start_here; budget, rng, objective)
+            st.null && (rec = _null_stage_on_full_prior(rec, prior, null_prior, objective))
             push!(records, rec)
             cur = rec.params
         end

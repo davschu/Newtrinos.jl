@@ -128,6 +128,37 @@ const OPTIMUM_LLH = -0.1
         @test e.seed_params.a ≈ 0.3 atol = 1e-3
     end
 
+    @testset "global stages: finite search box for infinite priors" begin
+        PRIOR_N = (a = Normal(0.0, 1.0), b = Uniform(-1.0, 1.0), c = Uniform(0.0, 3.0), d = 1.0)   # a: untruncated Normal, infinite bounds
+        b = extract_bounds(PRIOR_N, START)
+        @test !isfinite(b.lo_vec[1]) && !isfinite(b.hi_vec[1])
+        for box in (5.0, 3.0)
+            bb = _search_box(b, "mh-de", box)
+            @test bb.lo_vec[1] == -box && bb.hi_vec[1] == box              # mean ∓ box·σ
+            @test bb.lo_vec[2:3] == b.lo_vec[2:3] && bb.hi_vec[2:3] == b.hi_vec[2:3]   # finite sides stay
+            @test all(bb.lo_vec .<= bb.x0_vec .<= bb.hi_vec)
+        end
+        @test_throws ErrorException _search_box(b, "mh-de", 0.0)
+        for strat in ("mh-de:N=20,evals=300", "mh-pso:N=20,evals=300,box=3", "optim-pso:particles=10,evals=300", "bbo:population=20,evals=300")
+            r = find_mle_advanced(ToyLikelihood(), PRIOR_N, START; strategy = [strat], rng = Random.Xoshiro(1))
+            @test isfinite(r.llh) && abs(r.params.a) <= 5.0
+        end
+        r = find_mle_advanced(ToyLikelihood(), PRIOR_N, START; strategy = ["mh-de:N=20,evals=400,box=3", "lbfgsb"], rng = Random.Xoshiro(1))
+        @test r.llh ≈ OPTIMUM_LLH atol = 1e-3                              # the local stage polishes on the full prior
+        @test_throws ErrorException find_mle_advanced(ToyLikelihood(), PRIOR_N, START; strategy = ["mh-de:box=-1"], rng = Random.Xoshiro(1))
+    end
+
+    @testset "smseed stage is on the posterior of the full prior" begin
+        s = find_mle_advanced(ToyLikelihood(), PRIOR, START; strategy = ["smseed", "lbfgsb"], null_prior = NULL_PRIOR, rng = Random.Xoshiro(1))
+        null_stage = s.stages[1]
+        full_prior_value(p) = sum(logpdf(PRIOR[k], p[k]) for k in (:a, :b, :c))
+        @test null_stage.log_post ≈ null_stage.llh + full_prior_value(null_stage.params)   # includes the tested parameter's logpdf (-ln 2)
+        @test null_stage.log_post ≈ s.stages[2].log_post atol = 0.5                         # no spurious jump between the stages
+        @test s.trace_y[end] ≈ -s.log_post atol = 1e-6                                       # the trace ends at the last stage's value
+        only_null = find_mle_advanced(ToyLikelihood(), PRIOR, START; strategy = ["smseed"], null_prior = NULL_PRIOR, rng = Random.Xoshiro(1))
+        @test only_null.log_post ≈ only_null.llh + full_prior_value(only_null.params)
+    end
+
     @testset "several attempts" begin
         multi = find_mle_advanced(ToyLikelihood(), PRIOR, START; strategy = ["random", "lbfgsb"], nseeds = 4, rng = Random.Xoshiro(3))
         @test multi.llh ≈ OPTIMUM_LLH atol = 1e-4
