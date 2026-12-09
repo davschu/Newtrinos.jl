@@ -25,6 +25,14 @@ using ..Newtrinos
     plot_bins::Function
 end
 
+# Solar activity. SK generates its atmospheric MC with the Honda flux at solar middle and reweights it per SK phase to
+# the live-time fractions of solar minimum/maximum (T. Wester, PhD thesis, Boston U. (2023), Sec. 4.1.1, Table 4.1:
+# solar-max fraction SK-I 30%, SK-II 70%, SK-III 0%, SK-IV 56%, SK-V 6%). Weighted by the live times of Table 2.1
+# (1489.2, 798.6, 518.1, 3244.4, 461.0 days), the released MC corresponds to a solar-max fraction of 0.44.
+# `sk_solar_activity` = s is the solar-max fraction of the flux (1-s)·Φ_min + s·Φ_max; the nominal weights (the
+# reference of the released MC) are computed at s = SOLAR_ACTIVITY_MC, so s = 0.44 reproduces the released MC.
+const SOLAR_ACTIVITY_MC = 0.44
+
 function default_physics()
     # Spray propagation: sigma_E matched to logE grid for Nyquist (no aliasing),
     # sigma_h = 10 km atmospheric production height uncertainty
@@ -577,7 +585,8 @@ function calc_weights(params, assets, physics)
 
     flux = physics.atm_flux.sys_flux(assets.flux_nominal, params)
 
-    # Interpolate between solar min (s=0) and solar max (s=1)
+    # Interpolate between solar min (s=0) and solar max (s=1): (1-s)·Φ_min + s·Φ_max, with the configured nominal flux
+    # taken as the solar-min flux and the HKKM Kamioka max/min ratio as the modulation (see SOLAR_ACTIVITY_MC)
     s_sol = haskey(params, :sk_solar_activity) ? params.sk_solar_activity : zero(eltype(E))
     flux = (
         nue     = flux.nue     .* (1 .+ s_sol .* (assets.flux_solar_ratio.nue .- 1)),
@@ -780,16 +789,14 @@ function get_assets(physics; datadir = @__DIR__)
     E_mid = 10. .^midpoints(loge_grid)
     flux_nominal = physics.atm_flux.nominal_flux(E_mid, cz_midpoints)
 
-    # Precompute solar max/min flux ratio for solar activity interpolation
-    solmax_physics = Newtrinos.atm_flux.configure(Newtrinos.atm_flux.AtmFluxConfig(
-        nominal_model=Newtrinos.atm_flux.HKKM("kam-ally-20-01-mtn-solmax.d")))
-    flux_solmax = solmax_physics.nominal_flux(E_mid, cz_midpoints)
-    flux_solar_ratio = (
-        nue     = Float64.(flux_solmax.nue ./ flux_nominal.nue),
-        numu    = Float64.(flux_solmax.numu ./ flux_nominal.numu),
-        nuebar  = Float64.(flux_solmax.nuebar ./ flux_nominal.nuebar),
-        numubar = Float64.(flux_solmax.numubar ./ flux_nominal.numubar),
-    )
+    # Solar max/min flux ratio for the solar activity interpolation, from the HKKM Kamioka tables (with mountain) and
+    # independent of the configured nominal flux, so that only the solar modulation enters (not the difference between
+    # flux models when SK is configured with another nominal flux)
+    hkkm_kamioka(fname) = Newtrinos.atm_flux.configure(Newtrinos.atm_flux.AtmFluxConfig(
+        nominal_model=Newtrinos.atm_flux.HKKM(fname))).nominal_flux(E_mid, cz_midpoints)
+    flux_solmin = hkkm_kamioka("kam-ally-20-01-mtn-solmin.d")
+    flux_solmax = hkkm_kamioka("kam-ally-20-01-mtn-solmax.d")
+    flux_solar_ratio = NamedTuple(f => Float64.(getproperty(flux_solmax, f) ./ getproperty(flux_solmin, f)) for f in (:nue, :numu, :nuebar, :numubar))
 
     flatten_R(R3d) = NamedTuple(key => reshape(R3d[key], size(R3d[key], 1), :) for key in keys(R3d))
 
@@ -818,6 +825,7 @@ function get_assets(physics; datadir = @__DIR__)
     @reset params_nominal.θ₂₃ = asin(sqrt(0.45))
     @reset params_nominal.θ₁₃ = asin(sqrt(0.02))
     @reset params_nominal.δCP = -1.89
+    params_nominal = merge(params_nominal, (; sk_solar_activity = SOLAR_ACTIVITY_MC))
     ref_layers = ref.earth_layers.compute_layers()
     ref_assets = (; R, flux_nominal = ref.atm_flux.nominal_flux(E_mid, cz_midpoints), flux_solar_ratio, nominal_layers = ref_layers,
                   loge_grid, cz_grid, cz_midpoints, xsec = xsec_setup(ref, E_mid))
@@ -894,7 +902,7 @@ function get_params()
         # Energy-dependent flux normalization (bathtub shape, split at 1 GeV)
         sk_flux_norm_low = 0.0,
         sk_flux_norm_high = 0.0,
-        sk_solar_activity = 0.0,
+        sk_solar_activity = SOLAR_ACTIVITY_MC,
         )
 end
 
@@ -954,8 +962,9 @@ function get_priors()
         # High-E: 7% flat from 1-10 GeV, linear in logE to 20% at 1 TeV
         sk_flux_norm_low = Truncated(Normal(0, 1), -3, 3),
         sk_flux_norm_high = Truncated(Normal(0, 1), -3, 3),
-        # Solar activity: 0 = solar min, 1 = solar max
-        sk_solar_activity = Uniform(0, 1),
+        # Solar activity: solar-max fraction (0 = solar min, 1 = solar max) around that of the released MC
+        # (SOLAR_ACTIVITY_MC); width ~ spread of the per-phase fractions (Wester, Table 4.1)
+        sk_solar_activity = Truncated(Normal(SOLAR_ACTIVITY_MC, 0.25), 0, 1),
         )
 end
 

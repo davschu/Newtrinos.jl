@@ -12,7 +12,7 @@ const ALL_REFERENCE_VALUES = (
     kamland      = -144.6386861120536,
     minos        = -268.4046154382636,
     deepcore     = -942.5712342465076,
-    super_k      = -3432.5322914241383,
+    super_k      = -3432.6129241601,     # solar activity anchored at the released MC (SOLAR_ACTIVITY_MC = 0.44)
     orca         = -1165.3470673472737,  # Frejus flux without mountain, as prescribed by the data release
     t2k          = -353.6235922405067,
     nova         = -329.9281023429479,
