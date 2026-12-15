@@ -662,8 +662,8 @@ problem and return a uniform record
 (`converged` is `missing` for the `:global` optimizers: they end on their budget, there is no convergence criterion),
 wall time of the fit, the number of objective evaluations (`n_calls`; for `:local` optimizers the number of
 likelihood calls including every ForwardDiff pass, `missing` if it could not be counted), and the trace of the best
-objective value so far (`-log posterior` for the posterior objective) against cumulative evaluations (for `:local`
-optimizers per iteration, with `trace_evals = missing`). `prior` is a NamedTuple of distributions or its `distprod`.
+objective value so far (`-log posterior` for the posterior objective) against cumulative evaluations (for `:global`
+optimizers only the points where it changes, see `_change_points`; for `:local` optimizers per iteration, with `trace_evals = missing`). `prior` is a NamedTuple of distributions or its `distprod`.
 """
 function run_optimizer(spec, likelihood, prior, params; budget = nothing, rng = Random.default_rng(), objective = "posterior")
     spec isa AbstractString && (spec = parse_optimizer_spec(spec))
@@ -673,14 +673,30 @@ function run_optimizer(spec, likelihood, prior, params; budget = nothing, rng = 
     t0 = time()
     if entry.kind == :global
         r = global_find_mle(likelihood, prior, params, spec.name; budget, settings = spec.settings, rng, objective, return_trace = true)
+        trace_evals, trace_best = _change_points(r[6].evals, r[6].best)
         return (; label = spec.label, llh = r[1], log_post = r[2], params = r[3], converged = r[4], n_iters = r[5],
-                n_calls = isempty(r[6].evals) ? 0 : r[6].evals[end], time = time() - t0,
-                trace_evals = r[6].evals, trace_best = r[6].best)
+                n_calls = isempty(r[6].evals) ? 0 : r[6].evals[end], time = time() - t0, trace_evals, trace_best)
     end
     prior_local = prior isa NamedTuple ? distprod(; prior...) : prior   # BAT needs the distprod-wrapped prior
     r = entry.fn(likelihood, prior_local, params, cfg, objective)   # (llh, log_post, params, converged, n_iters, trace, n_calls)
     (; label = spec.label, llh = r[1], log_post = r[2], params = r[3], converged = r[4], n_iters = r[5],
        n_calls = r[7], time = time() - t0, trace_evals = missing, trace_best = r[6])
+end
+
+# A global stage's trace (best objective value so far at every evaluation) is a step function: keep the first and the last point and, at
+# every change of the best value, the point before it and the point of the change (a line through the kept points is the same step
+# function). Thousands of evaluations shrink to a few points per improvement.
+function _change_points(evals, bests)
+    n = length(bests)
+    n <= 2 && return evals, bests
+    keep = falses(n)
+    keep[1] = keep[n] = true
+    for k in 2:n
+        if !isequal(bests[k], bests[k - 1])
+            keep[k - 1] = keep[k] = true
+        end
+    end
+    evals[keep], bests[keep]
 end
 
 # local backends: fn(likelihood, prior, params, cfg, objective) -> (llh, log_post, params, converged, n_iters, trace, n_calls)
@@ -945,12 +961,23 @@ function find_mle_advanced(likelihood, prior, params; strategy, nseeds = 1, star
     stages = normalize_strategy(strategy)
     strategy_label = join((s isa AbstractString ? s : s.label for s in strategy), " ")
     n_attempts = isnothing(starts) ? nseeds : length(starts)
+    attempts = [_run_strategy(likelihood, prior, isnothing(starts) ? params : starts[s], stages, strategy_label;
+                              rng, objective, null_prior, budget, local_defaults) for s in 1:n_attempts]
+    combine_attempts(attempts)
+end
+
+"""
+    combine_attempts(attempts) -> NamedTuple
+
+The record of a strategy from the records of its attempts (each one run of the strategy, e.g. `find_mle_advanced(...; nseeds = 1)`):
+the best attempt by `log_post` (`NaN` counts as -Inf) extended by `n_attempts`, `total_time`, `total_calls` (summed over all attempts),
+the joined trace `trace_x`/`trace_y`/`trace_stage`/`trace_span` and `attempt_traces` (see `find_mle_advanced`, which uses it; optimizer_tests.jl
+runs the attempts as separate tasks and combines them with it).
+"""
+function combine_attempts(attempts)
+    n_attempts = length(attempts)
     best, best_score = nothing, -Inf
-    attempts = NamedTuple[]
-    for s in 1:n_attempts
-        start = isnothing(starts) ? params : starts[s]
-        rec = _run_strategy(likelihood, prior, start, stages, strategy_label; rng, objective, null_prior, budget, local_defaults)
-        push!(attempts, rec)
+    for rec in attempts
         score = isnan(rec.log_post) ? -Inf : rec.log_post
         if best === nothing || score > best_score
             best, best_score = rec, score

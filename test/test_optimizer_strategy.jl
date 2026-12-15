@@ -188,7 +188,7 @@ const OPTIMUM_LLH = -0.1
         @test three.trace_x[end] <= three.trace_span ≈ three.total_calls
         # a global-only strategy: the trace is the global search's
         g = find_mle_advanced(ToyLikelihood(), PRIOR, START; strategy = ["mh-de:N=20,evals=100"], rng = Random.Xoshiro(1))
-        @test g.total_calls == 100 && length(g.trace_x) == 100 && g.trace_x[end] == 100
+        @test g.total_calls == 100 && length(g.trace_x) <= 100 && g.trace_x[1] == 1 && g.trace_x[end] == 100   # change points only
         # the stage of every trace point: a chain has both stages, in order; a single stage only stage 1
         @test length(three.trace_stage) == length(three.trace_x) && issorted(three.trace_stage[1:length(one.trace_stage)])
         @test Set(three.trace_stage) == Set([1, 2]) && all(==(1), g.trace_stage)
@@ -197,6 +197,39 @@ const OPTIMUM_LLH = -0.1
         @test all(t -> issorted(t.x) && issorted(t.y; rev = true) && length(t.x) == length(t.y) == length(t.stage), three.attempt_traces)
         @test sum(t -> length(t.x), three.attempt_traces) == length(three.trace_x)
         @test all(t -> t.x[1] <= 1 + 1e-9 || t.x[1] < 5, three.attempt_traces)
+    end
+
+    @testset "change-point traces" begin
+        # the step function through the kept points equals the full best-so-far trace at every evaluation
+        evals = collect(1:1000)
+        bests = accumulate(min, [isodd(k ÷ 37) ? 10.0 - k / 100 : 20.0 for k in evals])
+        ex, bx = _change_points(evals, bests)
+        @test length(ex) < length(evals) && ex[1] == 1 && ex[end] == 1000
+        step(k) = bx[findlast(<=(k), ex)]
+        @test all(step(k) == bests[k] for k in evals)
+        @test _change_points([1, 2], [3.0, 2.0]) == ([1, 2], [3.0, 2.0])
+        @test _change_points(collect(1:5), fill(Inf, 5)) == ([1, 5], [Inf, Inf])
+        # a global stage: n_calls counts every evaluation, the trace only the change points
+        r = run_optimizer("mh-de:N=20,evals=300", ToyLikelihood(), distprod(; PRIOR...), START; rng = Random.Xoshiro(2))
+        @test r.n_calls == 300 && r.trace_evals[end] == 300 && length(r.trace_evals) < 300
+        @test issorted(r.trace_evals) && issorted(r.trace_best; rev = true)
+    end
+
+    @testset "combine_attempts (attempts run separately)" begin
+        # the same attempts run separately and combined give the record of find_mle_advanced (deterministic local fits from given starts)
+        starts = [START, (a = -0.5, b = 0.5, c = 2.0, d = 1.0), (a = 0.8, b = -0.9, c = 0.5, d = 1.0)]
+        whole = find_mle_advanced(ToyLikelihood(), PRIOR, START; strategy = ["lbfgsb"], starts)
+        parts = [find_mle_advanced(ToyLikelihood(), PRIOR, s; strategy = ["lbfgsb"], nseeds = 1) for s in starts]
+        comb = combine_attempts(parts)
+        @test comb.n_attempts == 3 && comb.log_post == whole.log_post && comb.params == whole.params
+        @test comb.total_calls == whole.total_calls == sum(p.total_calls for p in parts)
+        @test comb.total_time ≈ sum(p.time for p in parts)
+        @test comb.trace_x == whole.trace_x && comb.trace_y == whole.trace_y && comb.trace_stage == whole.trace_stage
+        @test comb.trace_span == whole.trace_span
+        @test [t.x for t in comb.attempt_traces] == [t.x for t in whole.attempt_traces]
+        # a failed attempt (NaN) is never the best
+        bad = merge(parts[1], (; log_post = NaN))
+        @test combine_attempts([bad, parts[2]]).log_post == parts[2].log_post
     end
 
     @testset "nothing to fit (no free parameter)" begin

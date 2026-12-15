@@ -67,23 +67,26 @@ points of one hypothesis (data: `--data-mode asimov|toy`), each strategy is run 
 
 Recorded per run: parameters, score, `n_calls` and `time` (summed over all stages and attempts), the trace of the best objective so far
 against evaluations (per attempt and combined), converged flag. With `--workers N` the runs are distributed over N single-threaded
-worker processes (timings stay comparable; every worker needs about 2 GB). A warm-up run per optimizer and worker removes
-compilation time from the timings (`--no-warmup` disables it).
+worker processes (timings stay comparable; every worker needs about 2 GB). The `@N` attempts of a strategy are separate tasks (attempt `a` of run
+(truth, strategy, repeat) has its own seed; attempt 1 that of the run without `@N`), so they run in parallel on any free worker; the driver combines them
+afterwards into one record per run (`combine_attempts`: the best attempt, its index `a`, time and calls of all attempts, the traces). A warm-up run
+per optimizer and worker removes compilation time from the timings (`--no-warmup` disables it). Traces of global stages hold only the points where
+the best objective value changes (and the point before each change), which draws the same curve at a fraction of the file size.
 
 Options: `--setup`, `--hypothesis` (default: the setup's first), `--strategies`, `--nseeds` (default attempts for strategies without `@N`),
 `--budget` (default `evals` of global stages), `--n-truths`, `--nrepeats`, `--reference`, `--tol` (a run "reached" the reference if its
 excess is below it), `--fluctuate-nuisances`, `--vary-truth-params`, `--data-mode`, `--objective posterior|likelihood`, `--seed`, `--name`,
 `--results-dir` (default `results/<setup name>/optimizer_tests`), `--no-warmup`, `--workers`, `--list-optimizers`, `--resume <folder>` (see below).
 
-**Partial results and `--resume`** (also in `roundtrips.jl` and `nsi/nsi_scan.jl`): every finished task (here one run, in `roundtrips.jl` one grid
+**Partial results and `--resume`** (also in `roundtrips.jl` and `nsi/nsi_scan.jl`): every finished task (here one attempt of a run, in `roundtrips.jl` one grid
 point with all its attempts, in `nsi_scan.jl` one profile grid point) is written at once, by the process that computed it, to a folder
 `<name>_<hypothesis>_partial/` in the results folder (`task_<key>.jld2` per task plus `settings.jld2`; written via a temporary file and a rename,
 so a kill never leaves a half-written task file). After the final results file is written the folder is deleted, so a finished run leaves the
 same files as before. A run killed at a time limit leaves the folder: rerun the same command with `--resume <that folder>` and only the
 missing tasks run (same seeds, so the final file equals that of an uninterrupted run). The settings must match the interrupted run (the
 differing ones are listed otherwise); options that do not change results (`--workers`, `--name`, `--results-dir`, ...) may differ. A fresh run
-refuses to start if its partial folder exists already. A task is saved only when it is complete: one strategy with a large `@N` is still
-all-or-nothing (use `--nrepeats` instead, whose repeats are separate tasks).
+refuses to start if its partial folder exists already. A task is saved only when it is complete (one attempt; in `roundtrips.jl` a grid point
+with all its attempts). Partial folders of versions before the attempt split (one task per run) cannot be resumed.
 
 Output (every file name ends with the run date `DDMMYYYY`):
 

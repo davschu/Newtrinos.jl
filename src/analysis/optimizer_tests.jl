@@ -45,7 +45,7 @@ function parse_command_line()
 
         "--strategies", "--optimizers"
         dest_name = "strategies"
-        help = "Strategies to compare, one QUOTED argument each: stage specs separated by spaces, each \"name\" or \"name:key=val,key=val\" (see --list-optimizers; stage rules as in roundtrips.jl --strategy: seed/alias/global stages only first), optionally ending in @N = N independent attempts of that strategy, the best being kept, e.g. --strategies lbfgsb \"mh-de:evals=3000\" \"optim-pso:particles=20 lbfgsb @3\" \"smseed lbfgsb\". A single optimizer is a one-stage strategy. Time and calls are those of ALL attempts and stages"
+        help = "Strategies to compare, one QUOTED argument each: stage specs separated by spaces, each \"name\" or \"name:key=val,key=val\" (see --list-optimizers; stage rules as in roundtrips.jl --strategy: seed/alias/global stages only first), optionally ending in @N = N independent attempts of that strategy (run as separate tasks in parallel), the best being kept, e.g. --strategies lbfgsb \"mh-de:evals=3000\" \"optim-pso:particles=20 lbfgsb @3\" \"smseed lbfgsb\". A single optimizer is a one-stage strategy. Time and calls are those of ALL attempts and stages"
         arg_type = String
         nargs = '+'
         default = ["optim-lbfgs", "optim-pso:particles=20", "mh-de"]
@@ -219,9 +219,10 @@ out_prefix = joinpath(results_dir, "$(name)_$(hyp_name)")
 # every finished run is saved at once to the partial folder (deleted after the final save); --resume continues an interrupted run from it
 resume = !isempty(args["resume"])
 partial_dir = abspath(resume ? args["resume"] : out_prefix * "_partial")
-done_records = partial_init(partial_dir, partial_settings(args, args["setup"]; ignore = ["workers", "name", "results-dir", "no-warmup", "resume", "list-optimizers"]);
-                            resume)
-resume && println("resuming from $partial_dir: $(length(done_records)) runs already done")
+settings_now = partial_settings(args, args["setup"]; ignore = ["workers", "name", "results-dir", "no-warmup", "resume", "list-optimizers"])
+settings_now["task format"] = "attempts"   # one task per attempt of @N (partial folders of older versions hold one task per run: not resumable)
+done_records = partial_init(partial_dir, settings_now; resume)
+resume && println("resuming from $partial_dir: $(length(done_records)) tasks (reference fits and attempts) already done")
 
 println("setup $(S.name), hypothesis '$hyp_name' (tested: $(join(tested_names, ", "))), $n_truths truths x $n_specs strategies x $nrepeats repeats, default budget $budget evaluations")
 
@@ -240,10 +241,11 @@ start = _fix_conditioned(p, prior)   # nominal parameters with the prior's pinne
 ctx = (; experiments, prior, prior_dist, null_prior = hyp.null_prior, start, truths, data_mode, objective, budget, specs, ref_spec, seed = args["seed"], partial_dir)
 use_distributed && @everywhere ctx = $ctx
 
-# One task = one optimizer run on one truth point: t = (; i, s, r) -- truth i, spec s (0: the reference fit), repeat r.
+# One task = one attempt of a strategy on one truth point: t = (; i, s, r, a) -- truth i, spec s (0: the reference fit), repeat r, attempt a
+# (1..N of the strategy's @N; the attempts run as separate tasks in parallel and are combined into one record per run afterwards).
 # `ctx` is a per-process global (see roundtrips.jl for why it is broadcast once instead of captured).
 # The record is saved to the partial folder by the process that ran it, as soon as it is finished.
-@everywhere task_key(t) = "i$(t.i)_s$(t.s)_r$(t.r)"
+@everywhere task_key(t) = "i$(t.i)_s$(t.s)_r$(t.r)_a$(t.a)"
 @everywhere function opt_task(t)
     rec = _opt_task(t)
     partial_save(ctx.partial_dir, task_key(t), rec)
@@ -255,18 +257,24 @@ end
     data = c.data_mode == "toy" ? Newtrinos.generate_toy_data(c.experiments, truth) : Newtrinos.generate_asimov_data(c.experiments, truth)
     L = Newtrinos.generate_likelihood(c.experiments, data)
     score(r) = c.objective == "likelihood" ? r.llh : r.log_post
-    seed = c.seed + 1_000_003 * t.i + 10_007 * t.s + t.r
+    seed = c.seed + 1_000_003 * t.i + 10_007 * t.s + t.r + 1_000_000_007 * (t.a - 1)   # attempt 1: the seed of the run before attempts were split
     Random.seed!(seed)                       # the (task-local) global RNG: used by Optim's PSO and BlackBoxOptim
     if t.s == 0                              # reference fit, started at the truth; also the truth's own score
         r = run_optimizer(c.ref_spec, L, c.prior_dist, truth; rng = Random.Xoshiro(seed), objective = c.objective)
         truth_score = c.objective == "likelihood" ? logdensityof(L, truth) : logdensityof(PosteriorMeasure(L, c.prior_dist), truth)
-        return merge(r, (; i = t.i, s = 0, r = t.r, score = score(r), truth_score))
+        return merge(r, (; i = t.i, s = 0, r = t.r, a = t.a, score = score(r), truth_score))
     end
     st = c.specs[t.s]
-    r = find_mle_advanced(L, c.prior, c.start; strategy = st.stages, nseeds = st.nseeds, budget = c.budget, rng = Random.Xoshiro(seed),
+    r = find_mle_advanced(L, c.prior, c.start; strategy = st.stages, nseeds = 1, budget = c.budget, rng = Random.Xoshiro(seed),
                           objective = c.objective, null_prior = c.null_prior)
-    # time and calls of the record are those of ALL attempts and stages (the summary and the plots use these fields)
-    merge(r, (; time = r.total_time, n_calls = r.total_calls, i = t.i, s = t.s, r = t.r, score = score(r), truth_score = NaN))
+    merge(r, (; i = t.i, s = t.s, r = t.r, a = t.a))
+end
+
+# the record of run (i, s, r) from its attempts: best attempt (its `a` stays: which attempt won), time and calls of ALL attempts and stages
+# (the summary and the plots use these fields)
+function combine_run(atts)
+    r = combine_attempts(atts)
+    merge(r, (; time = r.total_time, n_calls = r.total_calls, score = objective == "likelihood" ? r.llh : r.log_post, truth_score = NaN))
 end
 
 # a stage spec with tiny settings (for the warm-up; defined on the workers too)
@@ -304,8 +312,9 @@ if !args["no-warmup"]
     end
 end
 
-ref_tasks = [(; i, s = 0, r = 1) for i in 1:n_truths]
-opt_tasks = [(; i, s, r) for i in 1:n_truths for s in 1:n_specs for r in 1:nrepeats]
+ref_tasks = [(; i, s = 0, r = 1, a = 1) for i in 1:n_truths]
+runs      = [(; i, s, r) for i in 1:n_truths for s in 1:n_specs for r in 1:nrepeats]
+opt_tasks = [(; t..., a) for t in runs for a in 1:specs[t.s].nseeds]
 # runs the tasks not yet in the partial folder (--resume) and returns the records of all `tasks` in their order
 function run_tasks(tasks)
     todo = [t for t in tasks if !haskey(done_records, task_key(t))]
@@ -313,10 +322,15 @@ function run_tasks(tasks)
     got = Dict(task_key(t) => r for (t, r) in zip(todo, new))
     map(t -> haskey(got, task_key(t)) ? got[task_key(t)] : done_records[task_key(t)], tasks)
 end
-println("running $(length(ref_tasks)) reference fits + $(length(opt_tasks)) optimizer runs" *
-        (isempty(done_records) ? "" : " ($(length(done_records)) of them already done)") * " ...")
-ref_records = run_tasks(ref_tasks)
-records     = run_tasks(opt_tasks)
+println("running $(length(ref_tasks)) reference fits + $(length(runs)) optimizer runs ($(length(opt_tasks)) attempts)" *
+        (isempty(done_records) ? "" : ", $(length(done_records)) tasks already done") * " ...")
+ref_records  = run_tasks(ref_tasks)
+att_records  = run_tasks(opt_tasks)
+att_by_run   = Dict{Any, Vector{Any}}()
+for (t, rec) in zip(opt_tasks, att_records)
+    push!(get!(att_by_run, (t.i, t.s, t.r), Any[]), rec)   # in attempt order (opt_tasks lists them so)
+end
+records = [combine_run(att_by_run[(t.i, t.s, t.r)]) for t in runs]
 
 ### EVALUATION ###
 
