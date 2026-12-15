@@ -68,6 +68,11 @@ function parse_command_line()
         arg_type = String
         default = ""
 
+        "--resume"
+        help = "Continue an interrupted run (e.g. killed at a time limit): the partial-results folder it left (<results-dir>/grid_roundtrip_<tag>_partial). Finished grid points are loaded from it, only the missing ones are run; all settings must be the same as in the interrupted run (--workers, --threads, --multi-node, --results-dir and --suffix may differ)"
+        arg_type = String
+        default = ""
+
         "--objective"
         help = "What bat_findmode maximizes for the local fit: posterior (likelihood x prior, i.e. MAP -- default) or likelihood (likelihood only, via a flat prior over the same bounds -- i.e. MLE)"
         arg_type = String
@@ -186,6 +191,7 @@ objective_tag = objective == "likelihood" ? "likelihoodfit" : "posteriorfit"
 output_tag = isempty(args["suffix"]) ? "$(data_mode_tag)_$(truth_mode_tag)_$(hypothesis_name)_$(objective_tag)" : "$(data_mode_tag)_$(truth_mode_tag)_$(hypothesis_name)_$(objective_tag)_$(args["suffix"])"
 output_tag = nseeds == 1 ? output_tag : output_tag * "_nseeds$(nseeds)"
 output_tag = output_tag * "_" * join((first(split(s, ':')) for s in strategy), "+")   # stage names of the strategy
+partial_tag = output_tag                                                             # partial folder: without the date (a resume may run on another day)
 output_tag = output_tag * "_" * Dates.format(Dates.today(), "ddmmyyyy")             # execution date ends every file name
 
 experiments = S.experiments
@@ -195,6 +201,13 @@ cp_sm = hyp.null_prior              # the same prior with the tested parameters 
 tested_names = hyp.tested           # tested parameters = keys of the hypothesis' `null`
 fluctuated_names = hyp.fluctuated   # all other free parameters: redrawn by --fluctuate-nuisances, shown in the extra panels
 results_dir = isempty(args["results-dir"]) ? joinpath("analysis_results/results", S.name, "roundtrip") : args["results-dir"]
+
+# every finished grid point is saved at once to the partial folder (deleted after the final save); --resume continues an interrupted run from it
+resume = !isempty(args["resume"])
+partial_dir = abspath(resume ? args["resume"] : joinpath(results_dir, "grid_roundtrip_$(partial_tag)_partial"))
+done_points = partial_init(partial_dir, partial_settings(args, args["setup"]; ignore = ["workers", "threads", "multi-node", "results-dir", "suffix", "resume"]);
+                           resume)
+resume && println("resuming from $partial_dir: $(length(done_points)) grid points already done")
 
 ### BUILD THE TRUTH GRID ###
 
@@ -220,7 +233,7 @@ ctx = (; experiments, prior_dist, cp_hyp, cp_sm, p,
        nseeds, strategy, start_mode, local_defaults, extra_spec, objective,
        prior_effect_flag, chi2_mode, scan_keys,
        fluctuated_names, truths, grid_coords, toydata_flag, n_grid, is_many, is_2d,
-       fluctuate_nuisances_flag)
+       fluctuate_nuisances_flag, partial_dir)
 use_distributed && @everywhere ctx = $ctx
 
 ### ROUNDTRIP SCAN (PSO seed + LBFGS polish at every grid point, parallel) ###
@@ -232,7 +245,13 @@ println("Running $(n_grid) grid-point roundtrips (strategy: $(join(strategy, " "
 
 # One grid point's roundtrip: truth-injected likelihood, `nseeds` attempts of the strategy, best attempt, then the optional
 # --prior-effect and --chi2-mis-modeling fits. Called from pmap (--workers > 1) or a Threads.@threads loop; defined with @everywhere in both cases.
+# The result is saved to the partial folder by the process that computed it, as soon as the point is finished.
 @everywhere function run_grid_point(k)
+    result = _run_grid_point(k)
+    partial_save(ctx.partial_dir, "k$k", result)
+    result
+end
+@everywhere function _run_grid_point(k)
     experiments, prior_dist, cp_hyp, cp_sm, p,
         nseeds, strategy, start_mode, local_defaults, extra_spec, objective,
         prior_effect_flag, chi2_mode, scan_keys,
@@ -354,16 +373,20 @@ println("Running $(n_grid) grid-point roundtrips (strategy: $(join(strategy, " "
 end
 
 # --workers > 1: grid points over the workers with pmap (dynamic load balancing; the per-point cost varies a lot), each worker threads over
-# the attempts of its point. --workers 1: Threads.@threads over the grid points.
-results = if use_distributed
-    pmap(run_grid_point, 1:n_grid)
+# the attempts of its point. --workers 1: Threads.@threads over the grid points. With --resume only the points missing in the partial folder run.
+todo_points = [k for k in 1:n_grid if !haskey(done_points, "k$k")]
+isempty(done_points) || println("$(n_grid - length(todo_points)) of $n_grid grid points loaded from $partial_dir")
+new_results = if use_distributed
+    pmap(run_grid_point, todo_points)
 else
-    results_local = Vector{NamedTuple}(undef, n_grid)
-    Threads.@threads for k in 1:n_grid
-        results_local[k] = run_grid_point(k)
+    results_local = Vector{NamedTuple}(undef, length(todo_points))
+    Threads.@threads for j in eachindex(todo_points)
+        results_local[j] = run_grid_point(todo_points[j])
     end
     results_local
 end
+new_by_k = Dict(zip(todo_points, new_results))
+results = [haskey(new_by_k, k) ? new_by_k[k] : done_points["k$k"] for k in 1:n_grid]
 
 n_converged = count(r -> r.converged === true, results)
 n_noflag = count(r -> ismissing(r.converged), results)   # fits without a convergence flag (global-only strategies)
@@ -443,6 +466,7 @@ FileIO.save(joinpath(results_dir, "grid_roundtrip_$(output_tag).jld2"), Dict(
     "settings_nseeds"              => nseeds,
     "settings_setup"               => S.name,
 ))
+partial_cleanup(partial_dir)   # every grid point is in the results file now
 println("Saved results to $(joinpath(results_dir, "grid_roundtrip_$(output_tag).jld2"))")
 
 ### PLOT ###

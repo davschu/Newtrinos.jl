@@ -269,6 +269,34 @@ const OPTIMUM_LLH = -0.1
         @test r.llh ≈ OPTIMUM_LLH atol = 1e-4
         @test r.stages[1].n_calls == 5
     end
+
+    @testset "partial results and resume" begin
+        mktempdir() do tmp
+            setup_file = joinpath(tmp, "setup.jl")
+            write(setup_file, "# toy setup\n")
+            args = Dict{String, Any}("seed" => 1, "strategy" => ["random", "lbfgsb"], "workers" => 4)
+            settings = partial_settings(args, setup_file; ignore = ["workers"])
+            @test !haskey(settings, "workers") && settings["setup file text"] == "# toy setup\n"
+            dir = joinpath(tmp, "run_partial")
+            @test isempty(partial_init(dir, settings))                     # fresh run: empty, folder and settings written
+            @test isfile(joinpath(dir, "settings.jld2"))
+            rec = find_mle_advanced(ToyLikelihood(), PRIOR, START; strategy = ["lbfgsb"], rng = Random.Xoshiro(1))
+            partial_save(dir, "i1_s2_r3", rec)
+            write(joinpath(dir, ".tmp_123_1_task_k9.jld2"), "half written")  # an unfinished write is ignored
+            @test_throws ErrorException partial_init(dir, settings)          # a fresh run never reuses an existing folder
+            done = partial_init(dir, settings; resume = true)
+            @test collect(keys(done)) == ["i1_s2_r3"]
+            @test done["i1_s2_r3"].llh == rec.llh && done["i1_s2_r3"].params == rec.params
+            # a different setting (or an edited setup file) is refused, and the differing key is named
+            err = try partial_init(dir, merge(settings, Dict("seed" => 2)); resume = true); "" catch e; sprint(showerror, e) end
+            @test occursin("seed", err)
+            write(setup_file, "# edited\n")
+            @test_throws ErrorException partial_init(dir, partial_settings(args, setup_file; ignore = ["workers"]); resume = true)
+            @test_throws ErrorException partial_init(joinpath(tmp, "missing"), settings; resume = true)
+            partial_cleanup(dir)
+            @test !isdir(dir)
+        end
+    end
 end
 
 end # module

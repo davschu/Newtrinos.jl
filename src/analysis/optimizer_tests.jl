@@ -124,6 +124,11 @@ function parse_command_line()
         help = "Skip the warm-up run of every optimizer on every worker (without it the first run of each optimizer includes compilation time in its timing)"
         action = :store_true
 
+        "--resume"
+        help = "Continue an interrupted run (e.g. killed at a time limit): the partial-results folder it left (<results-dir>/<name>_<hypothesis>_partial). Finished runs are loaded from it, only the missing ones are run; all settings must be the same as in the interrupted run (--workers, --name, --results-dir and --no-warmup may differ)"
+        arg_type = String
+        default = ""
+
         "--workers"
         help = "Number of distributed single-threaded worker processes (default: 1, no distributed: tasks run one after the other in this process)"
         arg_type = Int
@@ -211,6 +216,13 @@ mkpath(results_dir)
 run_date = Dates.format(Dates.today(), "ddmmyyyy")   # execution date, ends every file name
 out_prefix = joinpath(results_dir, "$(name)_$(hyp_name)")
 
+# every finished run is saved at once to the partial folder (deleted after the final save); --resume continues an interrupted run from it
+resume = !isempty(args["resume"])
+partial_dir = abspath(resume ? args["resume"] : out_prefix * "_partial")
+done_records = partial_init(partial_dir, partial_settings(args, args["setup"]; ignore = ["workers", "name", "results-dir", "no-warmup", "resume", "list-optimizers"]);
+                            resume)
+resume && println("resuming from $partial_dir: $(length(done_records)) runs already done")
+
 println("setup $(S.name), hypothesis '$hyp_name' (tested: $(join(tested_names, ", "))), $n_truths truths x $n_specs strategies x $nrepeats repeats, default budget $budget evaluations")
 
 ### TRUTH POINTS ###
@@ -225,12 +237,19 @@ end
 ### TASKS ###
 
 start = _fix_conditioned(p, prior)   # nominal parameters with the prior's pinned parameters forced to their pinned values
-ctx = (; experiments, prior, prior_dist, null_prior = hyp.null_prior, start, truths, data_mode, objective, budget, specs, ref_spec, seed = args["seed"])
+ctx = (; experiments, prior, prior_dist, null_prior = hyp.null_prior, start, truths, data_mode, objective, budget, specs, ref_spec, seed = args["seed"], partial_dir)
 use_distributed && @everywhere ctx = $ctx
 
 # One task = one optimizer run on one truth point: t = (; i, s, r) -- truth i, spec s (0: the reference fit), repeat r.
 # `ctx` is a per-process global (see roundtrips.jl for why it is broadcast once instead of captured).
+# The record is saved to the partial folder by the process that ran it, as soon as it is finished.
+@everywhere task_key(t) = "i$(t.i)_s$(t.s)_r$(t.r)"
 @everywhere function opt_task(t)
+    rec = _opt_task(t)
+    partial_save(ctx.partial_dir, task_key(t), rec)
+    rec
+end
+@everywhere function _opt_task(t)
     c = ctx
     truth = c.truths[t.i]
     data = c.data_mode == "toy" ? Newtrinos.generate_toy_data(c.experiments, truth) : Newtrinos.generate_asimov_data(c.experiments, truth)
@@ -287,8 +306,15 @@ end
 
 ref_tasks = [(; i, s = 0, r = 1) for i in 1:n_truths]
 opt_tasks = [(; i, s, r) for i in 1:n_truths for s in 1:n_specs for r in 1:nrepeats]
-run_tasks(tasks) = use_distributed ? @showprogress(pmap(opt_task, tasks)) : @showprogress(map(opt_task, tasks))
-println("running $(length(ref_tasks)) reference fits + $(length(opt_tasks)) optimizer runs ...")
+# runs the tasks not yet in the partial folder (--resume) and returns the records of all `tasks` in their order
+function run_tasks(tasks)
+    todo = [t for t in tasks if !haskey(done_records, task_key(t))]
+    new = isempty(todo) ? [] : use_distributed ? @showprogress(pmap(opt_task, todo)) : @showprogress(map(opt_task, todo))
+    got = Dict(task_key(t) => r for (t, r) in zip(todo, new))
+    map(t -> haskey(got, task_key(t)) ? got[task_key(t)] : done_records[task_key(t)], tasks)
+end
+println("running $(length(ref_tasks)) reference fits + $(length(opt_tasks)) optimizer runs" *
+        (isempty(done_records) ? "" : " ($(length(done_records)) of them already done)") * " ...")
 ref_records = run_tasks(ref_tasks)
 records     = run_tasks(opt_tasks)
 
@@ -484,4 +510,5 @@ results_dict = Dict{String, Any}(
     "summary_text"    => summary_text,
 )
 FileIO.save(out_prefix * "_results_$(run_date).jld2", results_dict)
+partial_cleanup(partial_dir)   # every record is in the results file now
 println("saved results to $results_dir")

@@ -34,6 +34,10 @@ julia nsi/nsi_scan.jl --setup nsi/setups/nsi_deepcore_3y.jl --name run1 --task p
   runs in the calling process, threaded if Julia was started with `-t`. `--multi-node` spawns the workers across a SLURM allocation
   (`--workers` must equal `SLURM_NTASKS`).
 * `--results-dir` (default `results/<setup name>/scan`), `--name`.
+* `--resume <folder>` (`--task profile`): every fitted grid point is written at once to `<name>_profile_<hypothesis>[_<keys>]_<n>points_<stages>_nseeds<k>_partial/`
+  in the results folder; the folder is deleted after the final file is written. A run killed at a time limit leaves it: rerun the same command with
+  `--resume <that folder>` and only the missing points are fitted (settings must match; `--workers`, `--threads`, `--name`, `--results-dir` may differ).
+  Details: *Partial results and `--resume`* in `docs/src/README_optimizer_tests.md`.
 
 ### Output
 

@@ -3,6 +3,7 @@
 # that isn't passed in as an argument.
 
 import Random
+import JLD2
 import Metaheuristics
 import BlackBoxOptim
 import OptimizationLBFGSB
@@ -1318,3 +1319,63 @@ function profile_advanced(likelihood, priors, vars_to_scan, params; strategy, nu
     meta = Dict{String, Any}("vars_to_scan" => vars_to_scan, "sequential" => sequential, "warm_strategy" => plan.warm_strategy)
     _profile_result(plan, recs, time() - t1; axes = NamedTuple{Tuple(keys(vars_to_scan))}(axis_values), meta)
 end
+
+# ---- per-task saving and --resume (optimizer_tests.jl, roundtrips.jl, nsi/nsi_scan.jl) ------------------------------------------
+# Every finished task (one pmap unit: an optimizer run, a roundtrip grid point, a profile grid point) is written at once by the process
+# that computed it to `<partial folder>/task_<key>.jld2`, so a run killed at a time limit keeps all finished tasks; `--resume <folder>`
+# runs only the missing ones. The folder also holds `settings.jld2` (what defines the results) and is deleted after the final save.
+
+"""
+    partial_settings(args, setup_file; ignore = String[]) -> Dict
+
+The settings a resumed run must share with the interrupted one: the parsed command-line `args` without the keys in `ignore`
+(options that do not change the results: workers, names, folders, ...) and the text of the setup file (an edited setup is caught).
+"""
+function partial_settings(args, setup_file; ignore = String[])
+    s = Dict{String, Any}(k => v for (k, v) in args if !(k in ignore))
+    s["setup file text"] = read(setup_file, String)
+    s
+end
+
+"""
+    partial_init(dir, settings; resume = false) -> Dict{String, Any}
+
+Prepare the partial-results folder `dir` and return the records already in it (key => record; empty for a fresh run).
+Fresh run: `dir` must not exist or be empty (an interrupted run is never mixed with a new one); `settings` is written to it.
+`resume = true`: `dir` must exist and its settings must equal `settings` (the differing keys are listed otherwise).
+"""
+function partial_init(dir, settings; resume = false)
+    sfile = joinpath(dir, "settings.jld2")
+    if resume
+        isdir(dir) || error("--resume: the folder '$dir' does not exist")
+        isfile(sfile) || error("--resume: '$dir' has no settings.jld2, it is not a partial-results folder")
+        old = JLD2.load(sfile, "settings")
+        differ = sort([k for k in union(keys(old), keys(settings)) if !isequal(get(old, k, missing), get(settings, k, missing))])
+        isempty(differ) || error("--resume: these settings differ from the interrupted run in '$dir': $(join(differ, ", ")). " *
+                                 "Resume with the same settings, or start a fresh run.")
+    else
+        isdir(dir) && !isempty(readdir(dir)) &&
+            error("the partial-results folder '$dir' exists already (an interrupted run?): continue it with --resume $dir, or delete it")
+        mkpath(dir)
+        _partial_write(dir, "settings.jld2", "settings", settings)
+    end
+    done = Dict{String, Any}()
+    for f in readdir(dir)
+        (startswith(f, "task_") && endswith(f, ".jld2")) || continue   # unfinished .tmp_* files are ignored
+        done[chop(f; head = 5, tail = 5)] = JLD2.load(joinpath(dir, f), "rec")
+    end
+    done
+end
+
+# write `value` under `name` to dir/file via a temporary file and a rename, so a kill never leaves a half-written file under the final name
+function _partial_write(dir, file, name, value)
+    tmp = joinpath(dir, ".tmp_$(getpid())_$(Threads.threadid())_$file")
+    JLD2.jldsave(tmp; Symbol(name) => value)
+    mv(tmp, joinpath(dir, file); force = true)
+end
+
+"""`partial_save(dir, key, rec)`: write the record of one finished task (called where the task ran)."""
+partial_save(dir, key, rec) = _partial_write(dir, "task_$key.jld2", "rec", rec)
+
+"""`partial_cleanup(dir)`: delete the partial-results folder after the final results file was written."""
+partial_cleanup(dir) = rm(dir; recursive = true, force = true)

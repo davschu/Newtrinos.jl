@@ -96,6 +96,11 @@ function parse_command_line()
         arg_type = Int
         default = 1
 
+        "--resume"
+        help = "Continue an interrupted profile (e.g. killed at a time limit): the partial-results folder it left (<results-dir>/<name>_profile_..._partial). Finished grid points are loaded from it, only the missing ones are fitted; all settings must be the same as in the interrupted run (--workers, --threads, --multi-node, --name and --results-dir may differ)"
+        arg_type = String
+        default = ""
+
         "--multi-node"
         help = "Spawn workers across multiple SLURM-allocated nodes (e.g. LRZ cm4_std) via SlurmClusterManager.jl instead of all on this single machine (plain addprocs(n_workers), the cm4_tiny-compatible default). Only valid when --workers > 1 AND running inside an active SLURM allocation (SLURM_JOB_ID/SLURM_JOBID and SLURM_NTASKS must be set). Worker count on multi-node is controlled by the SBATCH script's --ntasks, not by --workers directly -- --workers is only used here as a consistency check (must equal SLURM_NTASKS exactly, or this errors out before spawning anything)."
         action = :store_true
@@ -230,19 +235,36 @@ scan_tag = scan_keys == collect(hyp.tested) ? "" : "_" * join(scan_keys, "+")   
 if lowercase(args["task"]) == "profile"
     # Seed/alias first stages are computed ONCE (plan), a global first stage runs per point; every point has its own RNG (seed + index), so results do not
     # depend on scheduling. The pieces are used instead of profile_advanced so that `likelihood` stays a worker-global inside pmap (a closure would ship it).
+    out_base = name * "_profile_$(hypothesis_name)$(scan_tag)_$(grid_points)points_$(strategy_tag)_nseeds$(nseeds)"
+    # every fitted grid point is saved at once to the partial folder (deleted after the final save); --resume continues an interrupted profile from it
+    resume = !isempty(args["resume"])
+    partial_dir = abspath(resume ? args["resume"] : joinpath(results_dir, out_base * "_partial"))
+    done_points = partial_init(partial_dir, partial_settings(args, args["setup"]; ignore = ["workers", "threads", "multi-node", "name", "results-dir", "resume"]);
+                               resume)
+    todo = [i for i in eachindex(scanpoints) if !haskey(done_points, "p$i")]
+    isempty(done_points) || println("resuming from $partial_dir: $(n_grid - length(todo)) of $n_grid grid points already done")
     plan = _profile_plan(likelihood, cp_hyp, p, scanpoints, mesh_flat, scan_keys; strategy, nseeds, seed = args["seed"], objective, null_prior = cp_sm)
     t_start = time()
+    recs = Vector{Any}(undef, n_grid)
+    for i in eachindex(scanpoints)
+        haskey(done_points, "p$i") && (recs[i] = done_points["p$i"])
+    end
     if use_distributed
         @everywhere plan = $plan
-        recs = @showprogress pmap(i -> _profile_point_fit(likelihood, plan, i), eachindex(scanpoints))
+        @everywhere partial_dir = $partial_dir
+        new_recs = @showprogress pmap(i -> (r = _profile_point_fit(likelihood, plan, i); partial_save(partial_dir, "p$i", r); r), todo)
+        for (i, r) in zip(todo, new_recs)
+            recs[i] = r
+        end
     else
-        recs = Vector{Any}(undef, n_grid)
-        @showprogress Threads.@threads for i in eachindex(scanpoints)
+        @showprogress Threads.@threads for i in todo
             recs[i] = _profile_point_fit(likelihood, plan, i)
+            partial_save(partial_dir, "p$i", recs[i])
         end
     end
     result = _profile_result(plan, recs, time() - t_start; axes = result_axes, meta = result_meta)
-    FileIO.save(joinpath(results_dir, name * "_profile_$(hypothesis_name)$(scan_tag)_$(grid_points)points_$(strategy_tag)_nseeds$(nseeds)_$(run_date).jld2"), "result", result)
+    FileIO.save(joinpath(results_dir, out_base * "_$(run_date).jld2"), "result", result)
+    partial_cleanup(partial_dir)   # every grid point is in the results file now
 
 elseif lowercase(args["task"]) == "scan"
     # No optimization -- straight likelihood evaluation with every non-scanned parameter

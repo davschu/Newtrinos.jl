@@ -49,7 +49,7 @@ draws and keeps the best (time and calls always count all attempts). `optimizer_
 |---|---|---|
 | seed | `random` (random start from the prior), `manual:param=value,...` | first stage only |
 | alias | `smseed` (local fit of the null model → start), `mle` (random + local fit) | first stage only |
-| global | `optim-pso`, `optim-sa`, `mh-pso`, `mh-de`, `mh-abc`, `bbo`, `bbo-xnes`, `bbo-dxnes` | first stage only; stop at `evals` objective evaluations |
+| global | `optim-pso`, `optim-sa`, `mh-pso`, `mh-de`, `mh-abc`, `bbo`, `bbo-xnes`, `bbo-dxnes` | first stage only; stop at `evals` objective evaluations; search in the prior's box, with `mean ∓ box·σ` (setting `box`, default 5) for an infinite side such as an untruncated Normal (Super-K nuisances); the following local stages use the full prior |
 | local | `lbfgsb`, `optim-lbfgs`, `optim-gradientdescent`, `optim-conjugategradient`, `optim-neldermead`, `newtrinos`, `ext` | anywhere after the first |
 
 Notes: a strategy that is a single global search is not polished and has no convergence flag (`converged = missing`). Plain
@@ -73,7 +73,17 @@ compilation time from the timings (`--no-warmup` disables it).
 Options: `--setup`, `--hypothesis` (default: the setup's first), `--strategies`, `--nseeds` (default attempts for strategies without `@N`),
 `--budget` (default `evals` of global stages), `--n-truths`, `--nrepeats`, `--reference`, `--tol` (a run "reached" the reference if its
 excess is below it), `--fluctuate-nuisances`, `--vary-truth-params`, `--data-mode`, `--objective posterior|likelihood`, `--seed`, `--name`,
-`--results-dir` (default `results/<setup name>/optimizer_tests`), `--no-warmup`, `--workers`, `--list-optimizers`.
+`--results-dir` (default `results/<setup name>/optimizer_tests`), `--no-warmup`, `--workers`, `--list-optimizers`, `--resume <folder>` (see below).
+
+**Partial results and `--resume`** (also in `roundtrips.jl` and `nsi/nsi_scan.jl`): every finished task (here one run, in `roundtrips.jl` one grid
+point with all its attempts, in `nsi_scan.jl` one profile grid point) is written at once, by the process that computed it, to a folder
+`<name>_<hypothesis>_partial/` in the results folder (`task_<key>.jld2` per task plus `settings.jld2`; written via a temporary file and a rename,
+so a kill never leaves a half-written task file). After the final results file is written the folder is deleted, so a finished run leaves the
+same files as before. A run killed at a time limit leaves the folder: rerun the same command with `--resume <that folder>` and only the
+missing tasks run (same seeds, so the final file equals that of an uninterrupted run). The settings must match the interrupted run (the
+differing ones are listed otherwise); options that do not change results (`--workers`, `--name`, `--results-dir`, ...) may differ. A fresh run
+refuses to start if its partial folder exists already. A task is saved only when it is complete: one strategy with a large `@N` is still
+all-or-nothing (use `--nrepeats` instead, whose repeats are separate tasks).
 
 Output (every file name ends with the run date `DDMMYYYY`):
 
@@ -109,7 +119,8 @@ using one extra cheap local fit started at the truth. Both are NaN without the f
 
 Options: `--setup` (required), `--hypothesis`, `--results-dir` (default `results/<setup name>/roundtrip`), `--n-points`, `--strategy`
 (required, as above), `--nseeds`, `--start nominal|truth`, `--objective`, `--fluctuate-nuisances`, `--toydata`, `--chi2-recovery`,
-`--chi2-mis-modeling`, `--prior-effect`, `--suffix`, `--workers`, `--threads` (per worker), `--multi-node` (SLURM).
+`--chi2-mis-modeling`, `--prior-effect`, `--suffix`, `--workers`, `--threads` (per worker), `--multi-node` (SLURM), `--resume <folder>`
+(partial folder `grid_roundtrip_<tag without date>_partial/`, see *Partial results and `--resume`* above).
 
 Output: `grid_roundtrip_<asimov|toydata>_<fluctuated|nominal>_<hypothesis>_<posteriorfit|likelihoodfit>[_<suffix>]_<date>.{pdf,jld2}`. The
 `.jld2` is saved **before** plotting and holds `grid_coords`, `truth_params`, `fit_params`, `log_post`, `truth_log_post`, `converged`, `n_iters`,
@@ -142,10 +153,15 @@ the parameters studied are the free parameters of the hypothesis prior, the test
   with all other parameters fixed (likelihood evaluations only) and, unless `--no-profile`, with all other free parameters re-fitted
   (`--strategy`) at every point. `Δχ² = 2 (llh(truth) − llh(point))`; the summary lists the Δχ² at the worst grid point, the 1σ interval
   (Δχ² = 1) and, for the profiled scans, the largest shift of the tested parameters (the impact of a nuisance on the result).
+  **Joint scan:** with **two or more names in `--params`** the parameters are scanned together (built by `truth_grid`, the same as for `roundtrips.jl`): 2 names → a 2D grid with
+  `round(sqrt(--n-points))` points per axis, more → a Sobol sample of `--n-points` points; `--n-points` is the *total* here and the nominal truth is not added as a point. `--range name=lo,hi;name2=lo,hi`
+  restricts the intervals (required for an infinite prior range; e.g. skip `ε_eμ_abs ≈ 0`, where the phase has no effect). At every point the other parameters are fixed or profiled as above. The
+  summary gives max/min Δχ², the number of points inside the Chisq(ndof) 68/90/95 % regions (ndof = number of scanned parameters, Δχ² = 2.28/4.61/5.99 for 2) and the lowest point; no 1σ interval.
+  Plot: heatmap with contours (2D) or Δχ²-coloured scatter per pair of parameters (Sobol). A single name in `--params` (or none) keeps the one-at-a-time scan.
 * `toys`: `--n-toys` toy data sets injected at the **null** of the hypothesis; per toy a null fit and then a full fit started from the null fit (so q ≥ 0 up to the optimizer tolerance; use local strategies, a seed or global first stage would ignore the start); the distribution of
   `q = 2 (log_post_full − log_post_null)` (without the tested parameters' own prior density, which differs between the two fits, e.g. −ln(width) of a Uniform) is compared with `Chisq(number of tested parameters)` (Wilks check, quantile table and histogram).
 
-Options: `--setup` (required), `--hypothesis`, `--method`, `--params`, `--n-points`, `--no-profile`, `--strategy` (default `lbfgsb`; ONE strategy, its stages as separate arguments or in one quoted string, e.g. `"mle optim-lbfgs:iterations=2000"`;
+Options: `--setup` (required), `--hypothesis`, `--method`, `--params`, `--n-points`, `--range`, `--no-profile`, `--strategy` (default `lbfgsb`; ONE strategy, its stages as separate arguments or in one quoted string, e.g. `"mle optim-lbfgs:iterations=2000"`;
 unlike `roundtrips.jl` several arguments are not several strategies; a last token `@N`, `scan` only, runs N independent attempts per fit and keeps the best),
 `--n-truths`, `--truth`, `--information`, `--drop-boundaries`, `--top-n`, `--n-toys`, `--seed`, `--name`, `--results-dir` (default `results/<setup name>/sensitivity`), `--workers`.
 Output: `<name>_<hypothesis>_<method>_{summary,results}_<date>.{txt,jld2}` plus the plot. For `fisher` one figure, `_overview`
