@@ -228,6 +228,10 @@ struct NSI_Standard <: InteractionModel end
 
 #for generalized matter potential parametrization:
 struct NSI_GMP <: InteractionModel end
+
+#for fermion dependent/directions nsi parametrization
+struct NSI_Fermions <: InteractionModel end
+
 """
     SI <: InteractionModel
 
@@ -881,6 +885,39 @@ function get_priors(cfg::NSI_GMP)
     NamedTuple(priors)
 end
 
+function get_params(cfg::NSI_Fermion)
+    params = OrderedDict()
+    params[:ε_ee] = ftype(0.0)
+    params[:ε_μμ] = ftype(0.0)
+    params[:ε_ττ] = ftype(0.0)
+    params[:ε_eμ_abs] = ftype(0.0)
+    params[:δ_eμ] = ftype(0.0)
+    params[:ε_eτ_abs] = ftype(0.0)
+    params[:δ_eτ] = ftype(0.0)
+    params[:ε_μτ_abs] = ftype(0.0)
+    params[:δ_μτ] = ftype(0.0)
+    params[:η_dir] = ftype(0.0)
+    params[:ζ_dir] = ftype(0.0) 
+    NamedTuple(params)
+end 
+
+
+function get_priors(cfg::NSI_Fermion)
+    priors = OrderedDict()
+    priors[:ε_ee] = Uniform(-ftype(1), ftype(1))
+    priors[:ε_μμ] = Uniform(-ftype(1), ftype(1))
+    priors[:ε_ττ] = Uniform(-ftype(1), ftype(1))
+    priors[:ε_eμ_abs] = Uniform(ftype(0), ftype(1))
+    priors[:δ_eμ] = Uniform(-ftype(π), ftype(π))
+    priors[:ε_eτ_abs] = Uniform(ftype(0), ftype(1))
+    priors[:δ_eτ] = Uniform(-ftype(π), ftype(π))
+    priors[:ε_μτ_abs] = Uniform(ftype(0), ftype(1))
+    priors[:δ_μτ] = Uniform(-ftype(π), ftype(π))
+    priors[:η_dir] = Uniform(-ftype(π/2), ftype(π/2))
+    priors[:ζ_dir] = Uniform(-ftype(π/2), ftype(π/2))
+    NamedTuple(priors)
+end
+
 """
     get_PMNS(params) -> SMatrix{3,3}
 
@@ -1239,6 +1276,41 @@ function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interactio
     tmp.vectors, tmp.values
 end
 
+function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interaction::NSI_Fermion, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
+    a = A *layer.p_density * 2 * e * 1e9
+
+    #flexible N_n over N_e ratio Y_n(x); can be fixed to const for earth matter effects but not at sun. 
+    Y_n = layer.n_density/layer.p_density
+
+    #define p,n,e couplings "weights" from the directions:
+    gsi_e = sqrt(5) * cos(params.η_dir) * sin(params.ζ_dir) 
+    gsi_p = sqrt(5) * cos(params.η_dir) * cos(params.ζ_dir)
+    gsi_n = sqrt(5) * sin(params.η_dir)
+    
+    
+    #build effective coupling matrix:  
+    ε_eμ = params.ε_eμ_abs * cis(params.δ_eμ)
+    ε_eτ = params.ε_eτ_abs * cis(params.δ_eτ)
+    ε_μτ = params.ε_μτ_abs * cis(params.δ_μτ)
+    #ε_μμ is not substracted from diagonal as this doesnt work for CEνNS experiments, however for the others on can just set ε_μμ=0 and this yields the standard parametrization. 
+    #the fermion directions scale a general effective coupling matrix; to get the fermion nsi coupling matrices can be computed from the effective coupling matrix and the directions. 
+    #the fermion coupling matrices are thus not independet, but we can look at different scenarios (only e, only p, only n couplings) in this approach.  
+    H_NSI = a * (gsi_e + gsi_p + Y_n * gsi_n) * @SMatrix [
+        1 + params.ε_ee   ε_eμ          ε_eτ;
+        conj(ε_eμ)        params.ε_μμ   ε_μτ;
+        conj(ε_eτ)        conj(ε_μτ)    params.ε_ττ
+    ]
+
+    #H(ν) = H_vac + H_NSI ; H(̄ν) = [H_vac - H_NSI]* 
+    if anti 
+        #H_vac is already conjugated in propagate() 
+        H_NSI = -1 * conj(H_NSI)
+    end
+    H = Hermitian(H_eff + H_NSI)
+    tmp = decompose(H, eigen_method)
+    tmp.vectors, tmp.values
+end
+
 # SI has no parameters: allow calls without `params` (used by the solar code and others)
 compute_matter_matrices(H_eff::AbstractMatrix{<:Number}, e, layer, anti, interaction::SI, eigen_method::EigenMethod=DefaultEigen()) =
     compute_matter_matrices(H_eff, e, layer, anti, interaction, (;), eigen_method)
@@ -1361,6 +1433,41 @@ function compute_dVdE(layer, anti, interaction::NSI_GMP, params::NamedTuple, ::V
 
     dHdE
 end
+
+function compute_dVdE(layer, anti, interaction::NSI_Fermion, params::NamedTuple, ::Val{3})
+    a = A *layer.p_density * 2 * 1e9
+
+    #flexible N_n over N_e ratio Y_n(x); can be fixed to const for earth matter effects but not at sun. 
+    Y_n = layer.n_density/layer.p_density
+
+    #define p,n,e couplings "weights" from the directions:
+    gsi_e = sqrt(5) * cos(params.η_dir) * sin(params.ζ_dir) 
+    gsi_p = sqrt(5) * cos(params.η_dir) * cos(params.ζ_dir)
+    gsi_n = sqrt(5) * sin(params.η_dir)
+    
+    
+    #build effective coupling matrix:  
+    ε_eμ = params.ε_eμ_abs * cis(params.δ_eμ)
+    ε_eτ = params.ε_eτ_abs * cis(params.δ_eτ)
+    ε_μτ = params.ε_μτ_abs * cis(params.δ_μτ)
+    #ε_μμ is not substracted from diagonal as this doesnt work for CEνNS experiments, however for the others on can just set ε_μμ=0 and this yields the standard parametrization. 
+    #the fermion directions scale a general effective coupling matrix; to get the fermion nsi coupling matrices can be computed from the effective coupling matrix and the directions. 
+    #the fermion coupling matrices are thus not independet, but we can look at different scenarios (only e, only p, only n couplings) in this approach.  
+    dHdE = a * (gsi_e + gsi_p + Y_n * gsi_n) * @SMatrix [
+        1 + params.ε_ee   ε_eμ          ε_eτ;
+        conj(ε_eμ)        params.ε_μμ   ε_μτ;
+        conj(ε_eτ)        conj(ε_μτ)    params.ε_ττ
+    ]
+
+    #H(ν) = H_vac + H_NSI ; H(̄ν) = [H_vac - H_NSI]* 
+    if anti 
+        #H_vac is already conjugated in propagate() 
+        dHdE = -1 * conj(dHdE)
+    end
+    
+    dHdE
+end
+
 
 # Compute (S̄, K_E, K_Θ) for a single constant-density layer
 # K_E encodes energy perturbation; K_Θ encodes path-length (zenith) perturbation
@@ -1510,7 +1617,7 @@ _val_nflav(H::AbstractMatrix) = Val(size(H, 1))
     end)
 end =#
 ###TOBEDONE!!!!
-function matter_osc_per_e(H_eff, e, layers, paths, anti, propagation::Spray, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP},
+function matter_osc_per_e(H_eff, e, layers, paths, anti, propagation::Spray, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP, NSI_Fermion},
                            params::NamedTuple, eigen_method::EigenMethod=DefaultEigen();
                            Delta_E=zero(e), Delta_h=zero(e), dldh_all=nothing)
     matter_matrices = [compute_matter_matrices(H_eff, e, layer, anti, interaction, params, eigen_method) for layer in layers]
@@ -1809,7 +1916,7 @@ end
 
 # Basic / Damping: write every (E, path) probability matrix straight into p_raw[out, in, E, path]
 # (one allocation), instead of stacking per energy, stacking over energies and permuting.
-function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{Layer}, propagation::Union{Basic, Damping}, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP}, anti::Bool, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
+function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{Layer}, propagation::Union{Basic, Damping}, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP, NSI_Fermion}, anti::Bool, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
     H_eff = U * Diagonal(h) * adjoint(U)
     mm1 = [compute_matter_matrices(H_eff, first(E), layer, anti, interaction, params, eigen_method) for layer in layers]
     P1 = osc_reduce(mm1, first(paths), first(E), propagation)
@@ -1827,7 +1934,7 @@ function _fill_matter!(p, H_eff, E, layers, paths, anti, propagation, interactio
     p
 end
 
-function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{Layer}, propagation::PropagationModel, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP}, anti::Bool, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
+function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{Layer}, propagation::PropagationModel, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP, NSI_Fermion}, anti::Bool, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
     # U is already conj(U_PMNS) for antineutrinos, so this gives:
     #   neutrino:     U_PMNS  × diag(h) × U_PMNS†
     #   antineutrino: U_PMNS* × diag(h) × U_PMNS^T
@@ -1860,7 +1967,7 @@ function _spray_dldh(paths, layers)
     end
 end
 
-function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{Layer}, propagation::Spray, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP}, anti::Bool, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
+function propagate(U, h, E, paths::VectorOfVectors{Path}, layers::StructVector{Layer}, propagation::Spray, interaction::Union{SI, NSI, NSI_Standard, NSI_GMP, NSI_Fermion}, anti::Bool, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
     H_eff = U * Diagonal(h) * adjoint(U)
     # Production height: only first (atmosphere) section varies.
     # dL/dh = 1/cos(α) where α is the angle between the path and the radial
