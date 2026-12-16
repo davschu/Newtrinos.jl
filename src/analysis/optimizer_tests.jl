@@ -315,17 +315,22 @@ end
 ref_tasks = [(; i, s = 0, r = 1, a = 1) for i in 1:n_truths]
 runs      = [(; i, s, r) for i in 1:n_truths for s in 1:n_specs for r in 1:nrepeats]
 opt_tasks = [(; t..., a) for t in runs for a in 1:specs[t.s].nseeds]
+# scheduling order (pmap hands out tasks in list order): the usually long tasks first, so they do not run alone at the end:
+# reference fits (0), attempts of strategies with a global first stage (1), the rest (2). Results do not depend on it (own seed per task).
+task_priority(t) = t.s == 0 ? 0 : OPTIMIZERS[_spec_of(specs[t.s].stages[1]).name].kind == :global ? 1 : 2
 # runs the tasks not yet in the partial folder (--resume) and returns the records of all `tasks` in their order
 function run_tasks(tasks)
-    todo = [t for t in tasks if !haskey(done_records, task_key(t))]
+    todo = sort([t for t in tasks if !haskey(done_records, task_key(t))]; by = task_priority)   # stable: list order within a priority
     new = isempty(todo) ? [] : use_distributed ? @showprogress(pmap(opt_task, todo)) : @showprogress(map(opt_task, todo))
     got = Dict(task_key(t) => r for (t, r) in zip(todo, new))
     map(t -> haskey(got, task_key(t)) ? got[task_key(t)] : done_records[task_key(t)], tasks)
 end
 println("running $(length(ref_tasks)) reference fits + $(length(runs)) optimizer runs ($(length(opt_tasks)) attempts)" *
         (isempty(done_records) ? "" : ", $(length(done_records)) tasks already done") * " ...")
-ref_records  = run_tasks(ref_tasks)
-att_records  = run_tasks(opt_tasks)
+# reference fits and attempts in ONE pass (they are independent), so no worker waits for the reference fits to end
+all_records  = run_tasks(vcat(ref_tasks, opt_tasks))
+ref_records  = all_records[1:length(ref_tasks)]
+att_records  = all_records[length(ref_tasks)+1:end]
 att_by_run   = Dict{Any, Vector{Any}}()
 for (t, rec) in zip(opt_tasks, att_records)
     push!(get!(att_by_run, (t.i, t.s, t.r), Any[]), rec)   # in attempt order (opt_tasks lists them so)

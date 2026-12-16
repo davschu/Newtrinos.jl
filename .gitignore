@@ -14,3 +14,4 @@ deepcore_3year_analysis/roundtrip_results/logs/
 deepcore_3year_analysis/scan_results_lrz/logs/
 # SLURM job scripts (small cluster-specific edits all the time; kept local)
 job_*.sh
+/nsi/HOWTO_TESTANALYSIS.tex

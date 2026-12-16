@@ -69,7 +69,9 @@ Recorded per run: parameters, score, `n_calls` and `time` (summed over all stage
 against evaluations (per attempt and combined), converged flag. With `--workers N` the runs are distributed over N single-threaded
 worker processes (timings stay comparable; every worker needs about 2 GB). The `@N` attempts of a strategy are separate tasks (attempt `a` of run
 (truth, strategy, repeat) has its own seed; attempt 1 that of the run without `@N`), so they run in parallel on any free worker; the driver combines them
-afterwards into one record per run (`combine_attempts`: the best attempt, its index `a`, time and calls of all attempts, the traces). A warm-up run
+afterwards into one record per run (`combine_attempts`: the best attempt, its index `a`, time and calls of all attempts, the traces). The reference
+fits run in the same pass as the attempts; the reference fits and the attempts of strategies with a global first stage (usually the longest tasks)
+are handed out first, so they do not run alone at the end (the results do not depend on the order). A warm-up run
 per optimizer and worker removes compilation time from the timings (`--no-warmup` disables it). Traces of global stages hold only the points where
 the best objective value changes (and the point before each change), which draws the same curve at a fraction of the file size.
 
