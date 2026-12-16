@@ -230,7 +230,7 @@ struct NSI_Standard <: InteractionModel end
 struct NSI_GMP <: InteractionModel end
 
 #for fermion dependent/directions nsi parametrization
-struct NSI_Fermions <: InteractionModel end
+struct NSI_Fermion <: InteractionModel end
 
 """
     SI <: InteractionModel
@@ -1295,8 +1295,9 @@ function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interactio
     #ε_μμ is not substracted from diagonal as this doesnt work for CEνNS experiments, however for the others on can just set ε_μμ=0 and this yields the standard parametrization. 
     #the fermion directions scale a general effective coupling matrix; to get the fermion nsi coupling matrices can be computed from the effective coupling matrix and the directions. 
     #the fermion coupling matrices are thus not independet, but we can look at different scenarios (only e, only p, only n couplings) in this approach.  
-    H_NSI = a * (gsi_e + gsi_p + Y_n * gsi_n) * @SMatrix [
-        1 + params.ε_ee   ε_eμ          ε_eτ;
+    H_NSI = a * @SMatrix[1.0 0.0 0.0; 0.0 0.0 0.0; 0.0 0.0 0.0] + 
+        a * (gsi_e + gsi_p + Y_n * gsi_n) * @SMatrix [
+        params.ε_ee   ε_eμ          ε_eτ;
         conj(ε_eμ)        params.ε_μμ   ε_μτ;
         conj(ε_eτ)        conj(ε_μτ)    params.ε_ττ
     ]
@@ -1453,8 +1454,9 @@ function compute_dVdE(layer, anti, interaction::NSI_Fermion, params::NamedTuple,
     #ε_μμ is not substracted from diagonal as this doesnt work for CEνNS experiments, however for the others on can just set ε_μμ=0 and this yields the standard parametrization. 
     #the fermion directions scale a general effective coupling matrix; to get the fermion nsi coupling matrices can be computed from the effective coupling matrix and the directions. 
     #the fermion coupling matrices are thus not independet, but we can look at different scenarios (only e, only p, only n couplings) in this approach.  
-    dHdE = a * (gsi_e + gsi_p + Y_n * gsi_n) * @SMatrix [
-        1 + params.ε_ee   ε_eμ          ε_eτ;
+    dHdE = a * @SMatrix[1.0 0.0 0.0; 0.0 0.0 0.0; 0.0 0.0 0.0] + 
+        a * (gsi_e + gsi_p + Y_n * gsi_n) * @SMatrix [
+        params.ε_ee   ε_eμ          ε_eτ;
         conj(ε_eμ)        params.ε_μμ   ε_μτ;
         conj(ε_eτ)        conj(ε_μτ)    params.ε_ττ
     ]
