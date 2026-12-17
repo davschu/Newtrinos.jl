@@ -156,6 +156,148 @@ end
     end
 end
 
+# --- NSI in the Sun --------------------------------------------------------------------------------
+# References: Pinheiro, arXiv:2601.14851 ("Th."), Bergmann hep-ph/9707398 ("Be.")
+
+# production region with radii and the full density profile (needed for the adiabaticity index and the exact sweep)
+function toy_production_nsi(; x0=0.05, σ=0.02, n=15)
+    xs = collect(range(0.001, 1.0, length=400))
+    profile = (r = xs, ne = ne_sun.(xs), nn = 0.5 .* ne_sun.(xs))
+    xp = collect(range(0.01, 0.15, length=n))
+    (; r = xp, ne = ne_sun.(xp), nn = 0.5 .* ne_sun.(xp), w = exp.(-0.5 .* ((xp .- x0) ./ σ) .^ 2), profile)
+end
+
+@testset "Solar NSI" begin
+    osc_ = Newtrinos.osc
+    cfg(I) = osc_.configure(osc_.OscillationConfig(interaction=I))
+    si, nsi_std = cfg(osc_.SI()), cfg(osc_.NSI_Standard())
+    ferm, s2f, s2free = cfg(osc_.NSI_Fermion()), cfg(osc_.NSI_Solar2Flavor()), cfg(osc_.NSI_Solar2FlavorFree())
+    prodn = toy_production_nsi()
+    E = [1.0, 5.0, 10.0] .* 1e-3
+    p0 = ferm.params
+    earth = Newtrinos.earth_layers.configure()
+    layers = earth.compute_layers()
+    paths = earth.compute_paths([-0.7, -0.2, 0.5], layers; r_detector=6370.0)
+    P_si = si.solar_prob(E, prodn, si.params)
+
+    @testset "ε = 0 reproduces SI" begin
+        for o in (nsi_std, ferm)
+            @test o.solar_prob(E, prodn, o.params) ≈ P_si atol=1e-12
+            @test o.solar_prob(E, prodn, paths, layers, o.params) ≈ si.solar_prob(E, prodn, paths, layers, si.params) atol=1e-10
+        end
+        # two-flavour model: one-mass dominance drops the 13 matter coupling, O(s13 V/Δm²₃₁) ~ 1e-3
+        for o in (s2f, s2free)
+            @test o.solar_prob(E, prodn, o.params) ≈ P_si atol=3e-3
+        end
+        @test s2f.solar_prob(E, prodn, s2f.params) ≈ s2free.solar_prob(E, prodn, s2free.params) atol=1e-12
+    end
+
+    @testset "NSI_Fermion vs NSI_Standard" begin
+        # ζ = 0, η = 0: M = diag(1,0,0) + f·ε with f = √5, i.e. NSI_Standard with Δ_eμ = f ε_ee, ε_std = f ε (ε_μμ = 0)
+        for ζ in (0.0, 0.4)
+            f = sqrt(5) * (cos(ζ) + sin(ζ))
+            pf = merge(p0, (ε_ee=0.05, ε_ττ=0.03, ε_eμ_abs=0.02, δ_eμ=0.7, ε_μτ_abs=0.01, δ_μτ=-0.4, η_dir=0.0, ζ_dir=ζ))
+            ps = merge(nsi_std.params, (Δ_eμ=f * 0.05, Δ_τμ=f * 0.03, ε_eμ_abs=f * 0.02, δ_eμ=0.7, ε_μτ_abs=f * 0.01, δ_μτ=-0.4))
+            @test ferm.solar_prob(E, prodn, pf) ≈ nsi_std.solar_prob(E, prodn, ps) atol=1e-10
+            @test ferm.solar_prob(E, prodn, paths, layers, pf) ≈ nsi_std.solar_prob(E, prodn, paths, layers, ps) atol=1e-8
+        end
+        # f = 0 (η = 0, ζ = -π/4): no NSI at all
+        pf = merge(p0, (ε_ee=0.3, ε_eμ_abs=0.2, η_dir=0.0, ζ_dir=-π / 4))
+        @test ferm.solar_prob(E, prodn, pf) ≈ P_si atol=1e-12
+    end
+
+    @testset "Two-flavour model: couplings and embedding" begin
+        U = Matrix(osc_.get_PMNS(p0))
+        Hv = U * Diagonal([0.0, p0.Δm²₂₁, p0.Δm²₃₁]) * U'
+        O = Matrix(osc_._solar_O(p0.θ₁₃, p0.θ₂₃))
+        D = Diagonal([1, cis(p0.δCP), cis(p0.δCP)])
+        # PDG ↔ thesis phase convention: D†H_vac D = O (H^(2) ⊕ Δm²₃₁) O†, with H^(2) of Th. Eq. (5.23)
+        B = O' * D' * Hv * D * O
+        @test abs(B[1, 3]) < 1e-15 && abs(B[2, 3]) < 1e-15
+        @test B[1, 2] ≈ p0.Δm²₂₁ / 2 * sin(2p0.θ₁₂) * cis(p0.δCP)  # Th. Eq. (5.23): sin2θ₁₂ e^{+iδ} (in eV², H·2E)
+        @test B[1, 1] ≈ -p0.Δm²₂₁ / 2 * cos(2p0.θ₁₂) + p0.Δm²₂₁ / 2 && B[2, 2] ≈ p0.Δm²₂₁ / 2 * cos(2p0.θ₁₂) + p0.Δm²₂₁ / 2
+        # ε_D, ε_N (Th. Eqs. 5.25, 5.26) equal the (1,2) block of O†εO (complex ε): ε_D = (M₂₂-M₁₁)/2, ε_N = M₁₂
+        ε = ComplexF64[0.10 0.03+0.02im -0.04+0.01im; 0.03-0.02im -0.06 0.05-0.03im; -0.04-0.01im 0.05+0.03im 0.08]
+        M = O' * ε * O
+        εD, εN = osc_._solar_eps_DN(p0.θ₁₃, p0.θ₂₃, real(ε[1, 1]), real(ε[2, 2]), real(ε[3, 3]), ε[1, 2], ε[1, 3], ε[2, 3])
+        @test εD ≈ real(M[2, 2] - M[1, 1]) / 2 && εN ≈ M[1, 2]
+        # ν₃ decouples exactly from the total Hamiltonian, also with NSI, and for neutrinos and antineutrinos
+        layer = osc_.Layer(0.0, 40.0, 20.0)
+        pf = merge(p0, (ε_ee=0.2, ε_μμ=-0.1, ε_eμ_abs=0.1, δ_eμ=0.5, ε_eτ_abs=0.15, δ_eτ=-1.0, ε_μτ_abs=0.07, δ_μτ=2.0, η_dir=0.3, ζ_dir=0.2))
+        for anti in (false, true)
+            # antineutrinos: H_vac enters conjugated (as in propagate()), the total Hamiltonian is conj(H_vac - M)
+            Uk, hk = osc_.compute_matter_matrices(anti ? conj(Hv) : Hv, 5e-3, layer, anti, osc_.NSI_Solar2Flavor(), pf)
+            Hk = Uk * Diagonal(hk) * Uk'
+            anti && (Hk = conj(Hk))
+            Bk = O' * D' * Hk * D * O
+            @test abs(Bk[1, 3]) < 1e-12 && abs(Bk[2, 3]) < 1e-12
+        end
+        # derived and free models agree for the same ε_D, ε_N, f(η′ = η at ζ = 0): same S-matrix
+        pd = merge(p0, (ε_ee=0.05, ε_μμ=-0.02, ε_ττ=0.03, ε_eμ_abs=0.04, δ_eμ=0.7, ε_eτ_abs=0.03, δ_eτ=-0.3, ε_μτ_abs=0.02, δ_μτ=1.1, η_dir=0.3, ζ_dir=0.0))
+        εD2, εN2 = osc_._solar_eps_DN(pd.θ₁₃, pd.θ₂₃, pd.ε_ee, pd.ε_μμ, pd.ε_ττ, pd.ε_eμ_abs * cis(pd.δ_eμ + pd.δCP), pd.ε_eτ_abs * cis(pd.δ_eτ + pd.δCP), pd.ε_μτ_abs * cis(pd.δ_μτ))
+        pfree = merge(s2free.params, (ε_D=εD2, ε_N_abs=abs(εN2), δ_N=angle(εN2), ηprime_dir=0.3))
+        @test s2f.solar_prob(E, prodn, pd) ≈ s2free.solar_prob(E, prodn, pfree) atol=1e-10
+        # against the full 3×3 NSI_Fermion: within the one-mass-dominance error
+        @test s2f.solar_prob(E, prodn, pd) ≈ ferm.solar_prob(E, prodn, pd) atol=5e-3
+        @test s2f.solar_prob(E, prodn, pd) ≉ si.solar_prob(E, prodn, si.params) atol=5e-3
+    end
+
+    @testset "Adiabaticity index" begin
+        U, h = osc_._solar_matrices(ferm.cfg, p0)
+        H = U * Diagonal(h) * U'
+        # ε = 0: the pair index max_x |θ′_M| 4E ħc / Δm²_M of Th. Eq. (2.83) with the matter angle of Eq. (2.79), c₁₃² Δm²
+        θ12, Δ, c13² = p0.θ₁₂, p0.Δm²₂₁, cos(p0.θ₁₃)^2
+        for E_ in (2e-3, 8e-3)
+            a(x) = osc_.A * ne_sun(x) * 2 * E_ * 1e9
+            θM(x) = 0.5 * atan(Δ * sin(2θ12), Δ * cos(2θ12) - c13² * a(x))
+            ΔM(x) = sqrt((Δ * cos(2θ12) - c13² * a(x))^2 + (Δ * sin(2θ12))^2)
+            xs = range(0.01, 0.99, length=4000)
+            γinv = maximum(abs(θM(xs[i+1]) - θM(xs[i])) / ((xs[i+1] - xs[i]) * osc_.R_SUN_M) * osc_.HBARC_EV_M * 4 * E_ * 1e9 / ΔM(xs[i]) for i in 1:length(xs)-1)
+            @test osc_.solar_adiabaticity(H, E_, prodn, p0, osc_.NSI_Fermion()) ≈ γinv rtol=0.1
+        end
+        # LMA with moderate NSI stays adiabatic: dispatch = adiabatic mass fractions, and the exact sweep agrees
+        pf = merge(p0, (ε_ee=0.05, ε_eμ_abs=0.02, δ_eμ=0.7, η_dir=0.2, ζ_dir=0.1))
+        w = prodn.w ./ sum(prodn.w)
+        for e in (2e-3, 8e-3)
+            @test osc_.solar_adiabaticity(H, e, prodn, pf, osc_.NSI_Fermion()) < 0.1
+            Fd = osc_.solar_mass_fractions(U, h, [e], prodn, pf, osc_.NSI_Fermion())
+            Fa = osc_.solar_mass_fractions(U, h, [e], (; ne=prodn.ne, nn=prodn.nn, w=prodn.w), pf, osc_.NSI_Fermion())
+            Fs = osc_.solar_sweep_fractions(H, U, e, prodn, w, pf, osc_.NSI_Fermion())
+            @test Fd ≈ Fa atol=1e-12
+            @test vec(Fa) ≈ Fs atol=1e-3
+        end
+        # SM potential cancelled at x₀ (Th. Eq. 5.32 with the sign of the first line fixed by H₁₁ = 0: f ε_D = c₁₃²/2 - Δm²cos2θ/(4EV)):
+        # the matter eigenstates then keep a fixed direction while the levels cross; the adiabatic labelling fails,
+        # the index flags it and the dispatch uses the exact sweep
+        e, x0, f = 5e-3, 0.08, sqrt(5)
+        a0 = osc_.A * ne_sun(x0) * 2 * e * 1e9
+        pc = merge(s2free.params, (ε_D=(c13² / 2 - Δ * cos(2θ12) / (2a0)) / f, ε_N_abs=Δ * sin(2θ12) / (2a0) / f, δ_N=p0.δCP + π))
+        Uc, hc = osc_._solar_matrices(s2free.cfg, pc)
+        Hc = Uc * Diagonal(hc) * Uc'
+        @test osc_.solar_adiabaticity(Hc, e, prodn, pc, osc_.NSI_Solar2FlavorFree()) ≥ 0.1
+        Fd = osc_.solar_mass_fractions(Uc, hc, [e], prodn, pc, osc_.NSI_Solar2FlavorFree())
+        Fa = osc_.solar_mass_fractions(Uc, hc, [e], (; ne=prodn.ne, nn=prodn.nn, w=prodn.w), pc, osc_.NSI_Solar2FlavorFree())
+        Fs = osc_.solar_sweep_fractions(Hc, Uc, e, prodn, w, pc, osc_.NSI_Solar2FlavorFree())
+        @test vec(Fd) ≈ Fs atol=1e-12
+        @test maximum(abs.(vec(Fa) .- Fs)) > 0.1
+        # the sweep is converged in the shell size
+        @test Fs ≈ osc_.solar_sweep_fractions(Hc, Uc, e, prodn, w, pc, osc_.NSI_Solar2FlavorFree(); dlog=0.0003) atol=1e-3
+    end
+
+    @testset "Probabilities and derivatives" begin
+        pf = merge(p0, (ε_ee=0.05, ε_eμ_abs=0.02, δ_eμ=0.7, η_dir=0.3, ζ_dir=0.2))
+        for o in (ferm, s2f)
+            @test all(sum(o.solar_prob(E, prodn, pf), dims=2) .≈ 1)
+            @test all(sum(o.solar_prob(E, prodn, paths, layers, pf), dims=3) .≈ 1)
+        end
+        f(x) = ferm.solar_prob([5e-3], prodn, merge(pf, (ε_ee=x[1], η_dir=x[2], ζ_dir=x[3])))[1, 1]
+        x0 = [0.05, 0.3, 0.2]
+        g = ForwardDiff.gradient(f, x0)
+        g_fd = [(f(x0 .+ 1e-6 .* (1:3 .== i)) - f(x0 .- 1e-6 .* (1:3 .== i))) / 2e-6 for i in 1:3]
+        @test g ≈ g_fd rtol=1e-5
+    end
+end
+
 @testset "Solar flux" begin
     sf = Newtrinos.solar_flux.configure()
     @test keys(sf.params) == keys(sf.priors)

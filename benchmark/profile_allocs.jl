@@ -39,13 +39,13 @@ h = h_raw .- minimum(h_raw)
 H_eff = U * Diagonal(h) * adjoint(U)
 
 println("\n--- Step 2: compute_matter_matrices (single layer) ---")
-@btime Newtrinos.osc.compute_matter_matrices($H_eff, $(E[50]), $(layers[2]), false, $(Newtrinos.osc.SI()))
+@btime Newtrinos.osc.compute_matter_matrices($H_eff, $(E[50]), $(layers[2]), false, $(Newtrinos.osc.SI()), (;))
 
 println("\n--- Step 2b: compute_matter_matrices (all layers, broadcast) ---")
-@btime Newtrinos.osc.compute_matter_matrices.(Ref($H_eff), $(E[50]), $layers, false, Ref($(Newtrinos.osc.SI())))
+@btime Newtrinos.osc.compute_matter_matrices.(Ref($H_eff), $(E[50]), $layers, false, Ref($(Newtrinos.osc.SI())), Ref((;)))
 
 # Step 3: osc_kernel
-matter_matrices = Newtrinos.osc.compute_matter_matrices.(Ref(H_eff), E[50], layers, false, Ref(Newtrinos.osc.SI()))
+matter_matrices = Newtrinos.osc.compute_matter_matrices.(Ref(H_eff), E[50], layers, false, Ref(Newtrinos.osc.SI()), Ref((;)))
 test_path = paths[50]  # a single path
 
 println("\n--- Step 3: osc_kernel (single section) ---")
@@ -94,7 +94,7 @@ println("=" ^60)
 a_matrices = @ballocated $matrices_fn($(osc.params))
 a_per_e = @ballocated Newtrinos.osc.matter_osc_per_e($H_eff, $(E[50]), $layers, $paths, false, $(Newtrinos.osc.Basic()), $(Newtrinos.osc.SI()))
 a_total = @ballocated $(osc.osc_prob)($E, $paths, $layers, $(osc.params))
-a_cmm = @ballocated Newtrinos.osc.compute_matter_matrices($H_eff, $(E[50]), $(layers[2]), false, $(Newtrinos.osc.SI()))
+a_cmm = @ballocated Newtrinos.osc.compute_matter_matrices($H_eff, $(E[50]), $(layers[2]), false, $(Newtrinos.osc.SI()), (;))
 a_kernel = @ballocated Newtrinos.osc.osc_kernel($(matter_matrices[section.layer_idx])..., $(E[50]), $(section.length))
 a_reduce = @ballocated Newtrinos.osc.osc_reduce($matter_matrices, $test_path, $(E[50]), $(Newtrinos.osc.Basic()))
 

@@ -14,7 +14,7 @@ export Layer
 export Path
 export Decoherent, Damping, Basic, Spray
 export All, Cut
-export Vacuum, SI, NSI, NSI_Standard, NSI_GMP
+export Vacuum, SI, NSI, NSI_Standard, NSI_GMP, NSI_Fermion, NSI_Solar2Flavor, NSI_Solar2FlavorFree
 export ThreeFlavour, ThreeFlavourXYCP, Sterile, ADD
 export OscillationConfig
 export EigenMethod, DefaultEigen, decompose
@@ -231,6 +231,14 @@ struct NSI_GMP <: InteractionModel end
 
 #for fermion dependent/directions nsi parametrization
 struct NSI_Fermion <: InteractionModel end
+
+# Effective two-flavour solar NSI model (one-mass dominance, Δm²₃₁ → ∞): Pinheiro, arXiv:2601.14851,
+# Eqs. (5.23)-(5.26). The 2×2 block is embedded in the 3×3 pipeline with ν₃ decoupled, see
+# `compute_matter_matrices`. For solar/KamLAND use only.
+# `NSI_Solar2Flavor`: ε_D, ε_N derived from the `NSI_Fermion` parameters (same parameter names).
+struct NSI_Solar2Flavor <: InteractionModel end
+# `NSI_Solar2FlavorFree`: ε_D, ε_N (complex) and the direction η′ as free parameters.
+struct NSI_Solar2FlavorFree <: InteractionModel end
 
 """
     SI <: InteractionModel
@@ -920,6 +928,28 @@ function get_priors(cfg::NSI_Fermion)
     NamedTuple(priors)
 end
 
+# the derived two-flavour solar model has exactly the parameters of `NSI_Fermion` (shared in joint fits)
+get_params(cfg::NSI_Solar2Flavor) = get_params(NSI_Fermion())
+get_priors(cfg::NSI_Solar2Flavor) = get_priors(NSI_Fermion())
+
+function get_params(cfg::NSI_Solar2FlavorFree)
+    params = OrderedDict()
+    params[:ε_D] = ftype(0.0)
+    params[:ε_N_abs] = ftype(0.0)
+    params[:δ_N] = ftype(0.0)
+    params[:ηprime_dir] = ftype(0.0)  # η′ of Pinheiro Eq. (5.17); own name: it must not be shared with η_dir of NSI_Fermion
+    NamedTuple(params)
+end
+
+function get_priors(cfg::NSI_Solar2FlavorFree)
+    priors = OrderedDict()
+    priors[:ε_D] = Uniform(-ftype(2), ftype(2))     # ranges of the (ε_D, ε_N) plane in Pinheiro Fig. 5.1
+    priors[:ε_N_abs] = Uniform(ftype(0), ftype(2))
+    priors[:δ_N] = Uniform(-ftype(π), ftype(π))
+    priors[:ηprime_dir] = Uniform(-ftype(π/2), ftype(π/2))
+    NamedTuple(priors)
+end
+
 """
     get_PMNS(params) -> SMatrix{3,3}
 
@@ -1279,7 +1309,7 @@ function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interactio
     tmp.vectors, tmp.values
 end
 
-function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interaction::NSI_Fermion, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
+function compute_matter_matrices(H_eff::AbstractMatrix{<:Number}, e, layer, anti, interaction::NSI_Fermion, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
     a = A *layer.p_density * 2 * e * 1e9
 
     #flexible N_n over N_e ratio Y_n(x); can be fixed to const for earth matter effects but not at sun. 
@@ -1311,6 +1341,73 @@ function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interactio
         H_NSI = -1 * conj(H_NSI)
     end
     H = Hermitian(H_eff + H_NSI)
+    tmp = decompose(H, eigen_method)
+    tmp.vectors, tmp.values
+end
+
+# --- Effective two-flavour solar NSI model (Pinheiro, arXiv:2601.14851) ---
+# The 2×2 Hamiltonian of Eqs. (5.23)-(5.24) is embedded in the 3×3 flavour basis such that ν₃ decouples
+# exactly: U = O·U₁₂ (Eq. 2.68) makes H_vac = O[(U₁₂ diag(0,Δm²₂₁) U₁₂†) ⊕ Δm²₃₁]O†, so adding the matter
+# term O (V₂ ⊕ 0) O† keeps it block diagonal and the 3×3 solar/Earth code applies unchanged.
+# Newtrinos uses the PDG matrix (δ in the 13 block), the thesis puts δ in U₁₂: they differ by the flavour
+# rephasing D = diag(1, e^{iδ}, e^{iδ}), U_PDG = D·O·U₁₂·P (own derivation, checked numerically in test_solar.jl).
+# Equivalent statements in the literature: only the combination ε_N e^{-iδ_CP} enters the solar one-mass-dominance
+# model (Esteban et al., arXiv:1805.04530, Eqs. 2.21-2.25); δ_CP enters ε_D as Re[e^{iδ}(s23 ε_eμ + c23 ε_eτ)] and
+# ε_N via s13 e^{-iδ} (Gonzalez-Garcia & Maltoni, arXiv:1307.3092, Eqs. 2.13-2.14, PDG sign of δ in U_e3).
+
+# O = R₂₃(θ₂₃) R₁₃(θ₁₃), real; Pinheiro Eq. (2.68)
+function _solar_O(θ₁₃, θ₂₃)
+    z, o = zero(θ₁₃), one(θ₁₃)
+    R23 = @SMatrix [o z z; z cos(θ₂₃) sin(θ₂₃); z -sin(θ₂₃) cos(θ₂₃)]
+    R13 = @SMatrix [cos(θ₁₃) z sin(θ₁₃); z o z; -sin(θ₁₃) z cos(θ₁₃)]
+    R23 * R13
+end
+
+# f(x) = ξ^e + ξ^p + Y_n ξ^n for vector NSI (χ^L + χ^R = 1); Pinheiro Eqs. (5.16)-(5.17), (5.20), (5.24)
+_solar_f(η, ζ, Y_n) = sqrt(5) * (cos(η) * cos(ζ) + cos(η) * sin(ζ) + Y_n * sin(η))
+
+# ε_D, ε_N from the 3×3 coupling matrix in the thesis phase convention; Pinheiro Eqs. (5.25), (5.26)
+function _solar_eps_DN(θ₁₃, θ₂₃, ε_ee, ε_μμ, ε_ττ, ε_eμ, ε_eτ, ε_μτ)
+    s13, c13, s23, c23 = sin(θ₁₃), cos(θ₁₃), sin(θ₂₃), cos(θ₂₃)
+    ε_D = c13 * s13 * real(s23 * ε_eμ + c23 * ε_eτ) - (1 + s13^2) * c23 * s23 * real(ε_μτ) -
+          c13^2 / 2 * (ε_ee - ε_μμ) + (s23^2 - s13^2 * c23^2) / 2 * (ε_ττ - ε_μμ)
+    ε_N = c13 * (c23 * ε_eμ - s23 * ε_eτ) +
+          s13 * (s23^2 * ε_μτ - c23^2 * conj(ε_μτ) + c23 * s23 * (ε_ττ - ε_μμ))
+    ε_D, ε_N
+end
+
+# (f, ε_D, ε_N) of the derived model from the NSI_Fermion parameters; ε^th = D† ε^PDG D (own derivation):
+# ε_eμ, ε_eτ pick up e^{iδ}, ε_μτ and the diagonal are unchanged
+function _solar2flavor_couplings(params, Y_n, ::NSI_Solar2Flavor)
+    ε_eμ = params.ε_eμ_abs * cis(params.δ_eμ + params.δCP)
+    ε_eτ = params.ε_eτ_abs * cis(params.δ_eτ + params.δCP)
+    ε_μτ = params.ε_μτ_abs * cis(params.δ_μτ)
+    ε_D, ε_N = _solar_eps_DN(params.θ₁₃, params.θ₂₃, params.ε_ee, params.ε_μμ, params.ε_ττ, ε_eμ, ε_eτ, ε_μτ)
+    _solar_f(params.η_dir, params.ζ_dir, Y_n), ε_D, ε_N
+end
+
+# free model: ε_D, ε_N of the thesis phase convention, direction η′ (Pinheiro Eq. 5.17; ε′ absorbed in ε_D, ε_N, Eq. 5.20)
+function _solar2flavor_couplings(params, Y_n, ::NSI_Solar2FlavorFree)
+    sqrt(5) * (cos(params.ηprime_dir) + Y_n * sin(params.ηprime_dir)), params.ε_D, params.ε_N_abs * cis(params.δ_N)
+end
+
+# matter term V₂ of Pinheiro Eqs. (5.23)-(5.24) (SM part c₁₃² diag(1,0): identity + c₁₃²/2·diag(1,-1)),
+# rotated into the PDG flavour basis: D O (V₂ ⊕ 0) O† D†
+function compute_matter_matrices(H_eff::AbstractMatrix{<:Number}, e, layer, anti, interaction::Union{NSI_Solar2Flavor, NSI_Solar2FlavorFree}, params::NamedTuple, eigen_method::EigenMethod=DefaultEigen())
+    a = A * layer.p_density * 2 * e * 1e9
+    Y_n = iszero(layer.p_density) ? zero(layer.n_density) : layer.n_density / layer.p_density  # empty layer: a = 0
+    f, ε_D, ε_N = _solar2flavor_couplings(params, Y_n, interaction)
+    c13 = cos(params.θ₁₃)
+    V11 = a * (c13^2 - f * ε_D)
+    V12 = a * f * ε_N
+    V22 = a * f * ε_D
+    z = zero(V12)
+    V3 = @SMatrix [V11 V12 z; conj(V12) V22 z; z z z]
+    T = Diagonal(@SVector [one(params.δCP), cis(params.δCP), cis(params.δCP)]) * _solar_O(params.θ₁₃, params.θ₂₃)
+    M3 = T * V3 * adjoint(T)
+    #H(ν) = H_vac + M3 ; H(̄ν) = [H_vac - M3]* (H_vac is already conjugated in propagate())
+    anti && (M3 = -conj(M3))
+    H = Hermitian(H_eff + M3)
     tmp = decompose(H, eigen_method)
     tmp.vectors, tmp.values
 end
@@ -2068,6 +2165,7 @@ end
 # in the value type and lift the result back to the Dual type with zero partials.
 _strip(x::ForwardDiff.Dual) = ForwardDiff.value(x)
 _strip(x) = x
+_strip(z::Complex{<:ForwardDiff.Dual}) = complex(ForwardDiff.value(real(z)), ForwardDiff.value(imag(z)))
 _has_partials(x::ForwardDiff.Dual) = !iszero(ForwardDiff.partials(x))
 _has_partials(x::AbstractArray) = any(_has_partials, x)
 _has_partials(x::NamedTuple) = any(_has_partials, values(x))
@@ -2150,7 +2248,7 @@ to the k-th smallest vacuum eigenvalue (`sortperm(h)`), for any ordering and num
 # Returns
 `Matrix` of shape `(n_E, n_mass)`.
 """
-function solar_mass_fractions(U, h, E, production, params::NamedTuple, interaction::Union{SI, NSI, NSI_Standard, NSI_Fermion}, eigen_method::EigenMethod=DefaultEigen())
+function solar_mass_fractions(U, h, E, production, params::NamedTuple, interaction::SI, eigen_method::EigenMethod=DefaultEigen())
     H_eff = U * Diagonal(h) * adjoint(U)
     n = length(h)
     perm = sortperm(h)
@@ -2289,6 +2387,145 @@ function solar_crossing_probability(dm2, Ua2, Ub2, E, ne_prod, profile)
     exp(-γ * s2) * expm1(-γ * (1 - s2)) / expm1(-γ)
 end
 
+# --- Solar evolution with NSI ---
+# Parke's level-crossing estimate (`solar_crossing_probability`) is derived for the SM potential and cannot be
+# used with NSI: the matter potential and mixing change, and adiabaticity can be violated where the standard
+# estimate gives P_c = 0 (Pinheiro, arXiv:2601.14851, Eqs. 5.30-5.32, Fig. 5.1; the only NSI-modified Parke
+# formula, Bergmann hep-ph/9707398 Eq. 10, is two-flavour with real flavour-changing ε and an exponential
+# profile). Instead the adiabaticity index γ⁻¹ = |θ′_m|/Δ_m (Pinheiro Eqs. 2.82-2.83, 5.30-5.31) is evaluated
+# along the trajectory; where it is not small the exact evolution through thin shells is used. Pinheiro instead
+# discards such parameter points (p.76).
+const SolarNSI = Union{NSI, NSI_Standard, NSI_Fermion, NSI_Solar2Flavor, NSI_Solar2FlavorFree}
+const SolarMatterInteraction = Union{SI, SolarNSI}
+
+"""
+    solar_shells(profile, r_start, r_extra; dlog) -> (rb, lnne, lnnn)
+
+Boundaries `rb` [R☉] of constant-density shells from `r_start` to the surface (relative density step `dlog`,
+`profile = (r, ne, nn)` log-interpolated in r), including the radii `r_extra`, and the logarithms of the
+electron and neutron densities at the boundaries.
+"""
+function solar_shells(profile, r_start, r_extra; dlog)
+    r, ne, nn = profile.r, profile.ne, profile.nn
+    lne, lnn = log.(ne), log.(nn)
+    rb = [float(r_start)]
+    for i in 2:length(r)
+        r[i] <= r_start && continue
+        m = max(1, ceil(Int, abs(lne[i-1] - lne[i]) / dlog))
+        for s in 1:m
+            r_s = r[i-1] + s / m * (r[i] - r[i-1])
+            r_s > r_start && push!(rb, r_s)
+        end
+    end
+    for x in r_extra
+        r_start <= x <= r[end] && push!(rb, float(x))
+    end
+    sort!(rb)
+    unique!(rb)
+    interp(v, x) = (i = clamp(searchsortedfirst(r, x), 2, length(r)); v[i-1] + (x - r[i-1]) / (r[i] - r[i-1]) * (v[i] - v[i-1]))
+    rb, [interp(lne, x) for x in rb], [interp(lnn, x) for x in rb]
+end
+
+"""
+    solar_adiabaticity(H_eff, E, production, params, interaction) -> γ⁻¹_max
+
+Largest adiabaticity index along the trajectory from the innermost production radius to the surface,
+``γ^{-1}_{ij} = 2|⟨m_i|∂ₓH|m_j⟩| / (λ_i-λ_j)^2`` (maximum over pairs i≠j, ``∂ₓH`` by finite differences between
+neighbouring shells). For two states this is the index of Pinheiro Eqs. (2.83), (5.30)-(5.31),
+``γ^{-1} = |θ′_m|/Δ_m`` with ``Δ_m`` the half level splitting; the 3×3 form is the extension used here.
+`E` in GeV, `H_eff` in eV² (the Hamiltonian is `H/2E`).
+"""
+function solar_adiabaticity(H_eff, E, production, params, interaction)
+    rb, lnb, lnn = solar_shells(production.profile, minimum(production.r), (); dlog=0.05)  # coarse: the index is smooth
+    H = Matrix(H_eff)
+    E_eV = E * 1e9
+    γmax = zero(real(eltype(H)))
+    Hprev, Uprev, xprev = nothing, nothing, zero(γmax)
+    for s in 2:length(rb)
+        layer = Layer(0.0, exp((lnb[s-1] + lnb[s]) / 2), exp((lnn[s-1] + lnn[s]) / 2))
+        Uk, hk = compute_matter_matrices(H, E, layer, false, interaction, params, DefaultEigen())
+        Hk = Uk * Diagonal(hk) * adjoint(Uk)
+        x = (rb[s-1] + rb[s]) / 2 * R_SUN_M
+        if Hprev !== nothing
+            # an (exact or nearly exact) level crossing with a fixed eigenvector makes the coupling below vanish
+            # while the eigenvalue labelling swaps the state character between shells: count as not adiabatic
+            for i in 1:size(Uk, 2)
+                abs2(dot(view(Uprev, :, i), view(Uk, :, i))) < 0.9 && (γmax = max(γmax, one(γmax)))
+            end
+            C = adjoint(Uk) * (Hk - Hprev) * Uk  # ⟨m_i|ΔH|m_j⟩ [eV²]
+            for i in 1:size(C, 1), j in 1:size(C, 1)
+                i == j && continue
+                # (ΔH/2E)/Δx / ((Δh/2E)²) · ħc, dimensionless
+                γmax = max(γmax, 2 * abs(C[i, j]) * 2 * E_eV * HBARC_EV_M / ((x - xprev) * (hk[i] - hk[j])^2))
+            end
+        end
+        Hprev, Uprev, xprev = Hk, Uk, x
+    end
+    γmax
+end
+
+"""
+    solar_sweep_fractions(H_eff, U, E, production, w, params, interaction) -> Vector
+
+Exact ``P(\\nu_e \\to \\nu_i)`` (mass states i at the surface), averaged over the production samples with weights
+`w`, without any adiabaticity assumption: one forward sweep of the shell propagators from the innermost
+production radius, ``S(r_k \\to R) = P(R) P(r_k)^†``. Needs `production.r` [R☉] and `production.profile`.
+"""
+function solar_sweep_fractions(H_eff, U, E, production, w, params, interaction; dlog=0.0005)  # shell-boundary transitions: error 1e-2 at 0.005, 1e-3 at 0.001 (2 MeV), 2e-5 at 0.0005 (vs adiabatic LMA)
+    rb, lnb, lnn = solar_shells(production.profile, minimum(production.r), production.r; dlog)
+    R_SUN_KM = R_SUN_M / 1000
+    H = Matrix(H_eff)
+    P = one(Matrix{complex(float(eltype(H)))}(undef, size(H)...))
+    Pk = Dict{Float64, Any}()  # P changes eltype under ForwardDiff
+    r_k = Set(production.r)
+    for s in 1:length(rb)
+        if s > 1
+            layer = Layer(0.0, exp((lnb[s-1] + lnb[s]) / 2), exp((lnn[s-1] + lnn[s]) / 2))
+            Uk, hk = compute_matter_matrices(H, E, layer, false, interaction, params, DefaultEigen())
+            P = osc_kernel(Uk, hk, E, (rb[s] - rb[s-1]) * R_SUN_KM) * P
+        end
+        rb[s] in r_k && (Pk[rb[s]] = P)
+    end
+    F = zeros(real(eltype(P)), size(P, 1))
+    for k in eachindex(w)
+        amp = adjoint(U) * (P * adjoint(Pk[float(production.r[k])]))[:, 1]
+        F .+= w[k] .* abs2.(amp)
+    end
+    F
+end
+
+function solar_mass_fractions(U, h, E, production, params::NamedTuple, interaction::SolarNSI, eigen_method::EigenMethod=DefaultEigen())
+    H_eff = U * Diagonal(h) * adjoint(U)
+    n = length(h)
+    perm = sortperm(h)
+    w = production.w ./ sum(production.w)
+    T = real(promote_type(eltype(H_eff), eltype(E), eltype(production.ne), eltype(w), _osc_numtype(params)))  # NSI parameters may carry derivatives
+    F = zeros(T, length(E), n)
+    track = hasproperty(production, :profile) && hasproperty(production, :r)
+    # the trigger is decided on values (no derivatives needed)
+    H_val, p_val = _strip.(H_eff), map(_strip, params)
+    f = zeros(T, n)
+    for (ie, e) in enumerate(E)
+        # exact evolution where adiabaticity is not safe: index above 0.1 (the adiabatic error scales like γ⁻²;
+        # Pinheiro uses 1 as the violation criterion, Fig. 5.1)
+        if track && solar_adiabaticity(H_val, _strip(e), production, p_val, interaction) > 0.1
+            F[ie, :] .= solar_sweep_fractions(H_eff, U, e, production, w, params, interaction)
+            continue
+        end
+        for k in eachindex(w)
+            layer = Layer(zero(T), production.ne[k], production.nn[k])
+            Um, _ = compute_matter_matrices(H_eff, e, layer, false, interaction, params, eigen_method)
+            for j in 1:n
+                f[j] = abs2(Um[1, j])
+            end
+            for j in 1:n
+                F[ie, perm[j]] += w[k] * f[j]
+            end
+        end
+    end
+    F
+end
+
 function solar_mass_fractions(U, h, E, production, params, interaction::Vacuum, eigen_method::EigenMethod=DefaultEigen())
     [abs2(U[1, i]) for _ in E, i in eachindex(h)]
 end
@@ -2305,7 +2542,7 @@ result unchanged, as mass eigenstates do not oscillate in vacuum.
 # Returns
 `Array` of shape `(n_E, n_paths, n_mass, n_flav)`.
 """
-function earth_mass_to_flavour(U, h, E, paths, layers, params, interaction::Union{SI, NSI, NSI_Standard, NSI_Fermion}, eigen_method::EigenMethod=DefaultEigen())
+function earth_mass_to_flavour(U, h, E, paths, layers, params, interaction::SolarMatterInteraction, eigen_method::EigenMethod=DefaultEigen())
     H_eff = U * Diagonal(h) * adjoint(U)
     n = length(h)
     T = real(promote_type(eltype(H_eff), eltype(E), eltype(layers.p_density), eltype(layers.n_density)))
