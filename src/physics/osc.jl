@@ -876,12 +876,14 @@ function get_priors(cfg::NSI_GMP)
     priors = OrderedDict()
     priors[:α_1] = Uniform(-ftype(π), ftype(π))
     priors[:α_2] = Uniform(-ftype(π), ftype(π))
-    priors[:ϕ_12] = Uniform(-ftype(π), ftype(π))
-    priors[:ϕ_13] = Uniform(-ftype(π), ftype(π))
-    priors[:ϕ_23] = Uniform(-ftype(π), ftype(π))
+    # ϕ_ij in [-π/2, π/2] as in the thesis (below Eq. 5.22); ε_1, ε_2 are eigenvalues of the total matter potential (SM point ε_1 = 1),
+    # range ±4 covers the 99% CL region of ε_ee-ε_μμ in thesis Table 6.7 (ε_ee-ε_μμ = ε_1 cos2ϕ_12 cos²ϕ_13 - 1 ∈ [-4.8, 2.6])
+    priors[:ϕ_12] = Uniform(-ftype(π/2), ftype(π/2))
+    priors[:ϕ_13] = Uniform(-ftype(π/2), ftype(π/2))
+    priors[:ϕ_23] = Uniform(-ftype(π/2), ftype(π/2))
     priors[:δ_NS] = Uniform(-ftype(π), ftype(π))
-    priors[:ε_1] = Uniform(-ftype(1), ftype(1))
-    priors[:ε_2] = Uniform(-ftype(1), ftype(1))
+    priors[:ε_1] = Uniform(-ftype(4), ftype(4))
+    priors[:ε_2] = Uniform(-ftype(4), ftype(4))
     NamedTuple(priors)
 end
 
@@ -1033,7 +1035,7 @@ function osc_kernel(U::AbstractMatrix{<:Number}, H::AbstractVector{<:Number}, e:
 end
 
 """
-    compute_matter_matrices(H_eff, e, layer, anti, interaction::SI, eigen_method=DefaultEigen()) -> (U, h)
+    compute_matter_matrices(H_eff, e, layer, anti, interaction::SI, params, eigen_method=DefaultEigen()) -> (U, h)
 
 Add the MSW matter potential to the effective Hamiltonian and diagonalize.
 
@@ -1260,7 +1262,8 @@ function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interactio
     
     R12 = SMatrix{3,3}(cos(params.ϕ_12), -sin(params.ϕ_12), 0.0, sin(params.ϕ_12), cos(params.ϕ_12), 0.0, 0.0, 0.0, 1.0)
     R13 = SMatrix{3,3}(cos(params.ϕ_13), 0.0, -sin(params.ϕ_13), 0.0, 1.0, 0.0, sin(params.ϕ_13), 0.0, cos(params.ϕ_13))
-    R23 = SMatrix{3,3}(1.0, 0.0, 0.0, 0.0, cos(params.ϕ_23), -sin(params.ϕ_23) * cis(-params.δ_NS), 0.0, sin(params.ϕ_23) * cis(params.δ_NS), cos(params.ϕ_23))
+    # complex rotation R̃23 with the same phase convention as R̃13(θ13, δCP) in the PMNS matrix (thesis Eq. 2.33): s·e^{-iδ} upper right
+    R23 = SMatrix{3,3}(1.0, 0.0, 0.0, 0.0, cos(params.ϕ_23), -sin(params.ϕ_23) * cis(params.δ_NS), 0.0, sin(params.ϕ_23) * cis(-params.δ_NS), cos(params.ϕ_23))
     U = R12 * R13 * R23
     Q = SMatrix{3,3}(cis(params.α_1), 0.0, 0.0, 0.0, cis(params.α_2), 0.0, 0.0, 0.0, cis(-(params.α_1 + params.α_2)))
     D = a * SMatrix{3,3}(params.ε_1, 0.0, 0.0, 0.0, params.ε_2, 0.0, 0.0, 0.0, 0.0)
@@ -1280,7 +1283,7 @@ function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interactio
     a = A *layer.p_density * 2 * e * 1e9
 
     #flexible N_n over N_e ratio Y_n(x); can be fixed to const for earth matter effects but not at sun. 
-    Y_n = layer.n_density/layer.p_density
+    Y_n = iszero(layer.p_density) ? zero(layer.n_density) : layer.n_density/layer.p_density  # empty outer layer: 0/0 would give NaN (a = 0 there)
 
     #define p,n,e couplings "weights" from the directions:
     gsi_e = sqrt(5) * cos(params.η_dir) * sin(params.ζ_dir) 
@@ -1311,10 +1314,6 @@ function compute_matter_matrices(H_eff::SMatrix{3,3}, e, layer, anti, interactio
     tmp = decompose(H, eigen_method)
     tmp.vectors, tmp.values
 end
-
-# SI has no parameters: allow calls without `params` (used by the solar code and others)
-compute_matter_matrices(H_eff::AbstractMatrix{<:Number}, e, layer, anti, interaction::SI, eigen_method::EigenMethod=DefaultEigen()) =
-    compute_matter_matrices(H_eff, e, layer, anti, interaction, (;), eigen_method)
 
 # --- Spray (ray-to-spray) averaging helpers ---
 
@@ -1420,7 +1419,8 @@ function compute_dVdE(layer, anti, interaction::NSI_GMP, params::NamedTuple, ::V
 
     R12 = SMatrix{3,3}(cos(params.ϕ_12), -sin(params.ϕ_12), 0.0, sin(params.ϕ_12), cos(params.ϕ_12), 0.0, 0.0, 0.0, 1.0)
     R13 = SMatrix{3,3}(cos(params.ϕ_13), 0.0, -sin(params.ϕ_13), 0.0, 1.0, 0.0, sin(params.ϕ_13), 0.0, cos(params.ϕ_13))
-    R23 = SMatrix{3,3}(1.0, 0.0, 0.0, 0.0, cos(params.ϕ_23), -sin(params.ϕ_23) * cis(-params.δ_NS), 0.0, sin(params.ϕ_23) * cis(params.δ_NS), cos(params.ϕ_23))
+    # complex rotation R̃23 with the same phase convention as R̃13(θ13, δCP) in the PMNS matrix (thesis Eq. 2.33): s·e^{-iδ} upper right
+    R23 = SMatrix{3,3}(1.0, 0.0, 0.0, 0.0, cos(params.ϕ_23), -sin(params.ϕ_23) * cis(params.δ_NS), 0.0, sin(params.ϕ_23) * cis(-params.δ_NS), cos(params.ϕ_23))
     U = R12 * R13 * R23
     Q = SMatrix{3,3}(cis(params.α_1), 0.0, 0.0, 0.0, cis(params.α_2), 0.0, 0.0, 0.0, cis(-(params.α_1 + params.α_2)))
     D = a * SMatrix{3,3}(params.ε_1, 0.0, 0.0, 0.0, params.ε_2, 0.0, 0.0, 0.0, 0.0)
@@ -1439,7 +1439,7 @@ function compute_dVdE(layer, anti, interaction::NSI_Fermion, params::NamedTuple,
     a = A *layer.p_density * 2 * 1e9
 
     #flexible N_n over N_e ratio Y_n(x); can be fixed to const for earth matter effects but not at sun. 
-    Y_n = layer.n_density/layer.p_density
+    Y_n = iszero(layer.p_density) ? zero(layer.n_density) : layer.n_density/layer.p_density  # empty outer layer: 0/0 would give NaN (a = 0 there)
 
     #define p,n,e couplings "weights" from the directions:
     gsi_e = sqrt(5) * cos(params.η_dir) * sin(params.ζ_dir) 
@@ -2130,7 +2130,7 @@ end
 # oscillations between Sun and Earth, i.e. not valid for Δm² ≲ 10⁻⁹ eV²).
 
 """
-    solar_mass_fractions(U, h, E, production, interaction, eigen_method=DefaultEigen()) -> Matrix
+    solar_mass_fractions(U, h, E, production, params, interaction, eigen_method=DefaultEigen()) -> Matrix
 
 Probability ``P(\\nu_e \\to \\nu_i)`` that a νe produced in the Sun leaves it as mass eigenstate
 `i`, averaged over the production region.
@@ -2144,12 +2144,13 @@ to the k-th smallest vacuum eigenvalue (`sortperm(h)`), for any ordering and num
 - `E`: neutrino energies [GeV].
 - `production`: object with fields `ne`, `nn` (electron and neutron densities [mol/cm³] at the
   production sample points) and `w` (production weights, need not be normalised).
-- `interaction`: [`SI`](@ref) for MSW conversion, [`Vacuum`](@ref) for none.
+- `params`: oscillation parameters (NSI parameters for the NSI interactions; `(;)` for `SI`).
+- `interaction`: [`SI`](@ref) or an NSI interaction for MSW conversion, [`Vacuum`](@ref) for none.
 
 # Returns
 `Matrix` of shape `(n_E, n_mass)`.
 """
-function solar_mass_fractions(U, h, E, production, interaction::SI, eigen_method::EigenMethod=DefaultEigen())
+function solar_mass_fractions(U, h, E, production, params::NamedTuple, interaction::Union{SI, NSI, NSI_Standard, NSI_Fermion}, eigen_method::EigenMethod=DefaultEigen())
     H_eff = U * Diagonal(h) * adjoint(U)
     n = length(h)
     perm = sortperm(h)
@@ -2175,13 +2176,13 @@ function solar_mass_fractions(U, h, E, production, interaction::SI, eigen_method
                 # start where the matter eigenstates are still (nearly) flavour states: at 1000 n_* the matter
                 # mixing angle is within ~0.03° of 90° for any vacuum angle (also near and beyond maximal mixing,
                 # where the resonance density → 0), or at the production region if that is outer
-                Tm = solar_transition_matrix(H_eff, U, e, min(1000 * _strip(n_star), minimum(production.ne)), production.profile,
+                Tm = solar_transition_matrix(H_eff, U, e, min(1000 * _strip(n_star), minimum(production.ne)), params, production.profile,
                                              interaction, eigen_method)
             end
         end
         for k in eachindex(w)
             layer = Layer(zero(T), production.ne[k], production.nn[k])
-            Um, _ = compute_matter_matrices(H_eff, e, layer, false, interaction, eigen_method)
+            Um, _ = compute_matter_matrices(H_eff, e, layer, false, interaction, params, eigen_method)
             for j in 1:n
                 f[j] = abs2(Um[1, j])
             end
@@ -2200,7 +2201,7 @@ function solar_mass_fractions(U, h, E, production, interaction::SI, eigen_method
 end
 
 """
-    solar_transition_matrix(H_eff, U, E, ne_start, profile, interaction, eigen_method; dlog=0.005) -> Matrix
+    solar_transition_matrix(H_eff, U, E, ne_start, params, profile, interaction, eigen_method; dlog=0.005) -> Matrix
 
 ``|⟨ν_i| S |ν^m_j(r_1)⟩|^2``: probability that the j-th matter eigenstate (ascending eigenvalue)
 at the radius r₁ where the electron density equals `ne_start` [mol/cm³] leaves the Sun as vacuum
@@ -2210,7 +2211,7 @@ product of constant-density shells with a relative density step `dlog` (log-inte
 used regardless of `eigen_method`: the analytic 3×3 solutions lose precision when Δm²₂₁ is many
 orders of magnitude below the other scales (Δm² ≲ 10⁻⁹ eV²).
 """
-function solar_transition_matrix(H_eff, U, E, ne_start, profile, interaction, eigen_method; dlog=0.005)
+function solar_transition_matrix(H_eff, U, E, ne_start, params, profile, interaction, eigen_method; dlog=0.005)
     r, ne, nn = profile.r, profile.ne, profile.nn
     i1 = something(findfirst(x -> x <= ne_start, ne), length(ne))
     i1 = max(i1, 2)
@@ -2233,11 +2234,11 @@ function solar_transition_matrix(H_eff, U, E, ne_start, profile, interaction, ei
     R_SUN_KM = R_SUN_M / 1000
     l1 = Layer(0.0, exp(lnb[1]), exp(lnn[1]))
     H = Matrix(H_eff)
-    Um1, _ = compute_matter_matrices(H, E, l1, false, interaction, DefaultEigen())
+    Um1, _ = compute_matter_matrices(H, E, l1, false, interaction, params, DefaultEigen())
     S = one(Matrix{complex(eltype(Um1))}(undef, size(Um1)...))
     for s in 2:length(rb)
         layer = Layer(0.0, exp((lnb[s-1] + lnb[s]) / 2), exp((lnn[s-1] + lnn[s]) / 2))
-        Uk, hk = compute_matter_matrices(H, E, layer, false, interaction, DefaultEigen())
+        Uk, hk = compute_matter_matrices(H, E, layer, false, interaction, params, DefaultEigen())
         S = osc_kernel(Uk, hk, E, (rb[s] - rb[s-1]) * R_SUN_KM) * S
     end
     abs2.(adjoint(U) * S * Um1)
@@ -2288,12 +2289,12 @@ function solar_crossing_probability(dm2, Ua2, Ub2, E, ne_prod, profile)
     exp(-γ * s2) * expm1(-γ * (1 - s2)) / expm1(-γ)
 end
 
-function solar_mass_fractions(U, h, E, production, interaction::Vacuum, eigen_method::EigenMethod=DefaultEigen())
+function solar_mass_fractions(U, h, E, production, params, interaction::Vacuum, eigen_method::EigenMethod=DefaultEigen())
     [abs2(U[1, i]) for _ in E, i in eachindex(h)]
 end
 
 """
-    earth_mass_to_flavour(U, h, E, paths, layers, interaction, eigen_method=DefaultEigen()) -> Array{T,4}
+    earth_mass_to_flavour(U, h, E, paths, layers, params, interaction, eigen_method=DefaultEigen()) -> Array{T,4}
 
 Probability ``P(\\nu_i \\to \\nu_\\beta)`` that mass eigenstate `i` arriving at the Earth is
 detected as flavour `β` after traversing `paths` through `layers`.
@@ -2304,13 +2305,13 @@ result unchanged, as mass eigenstates do not oscillate in vacuum.
 # Returns
 `Array` of shape `(n_E, n_paths, n_mass, n_flav)`.
 """
-function earth_mass_to_flavour(U, h, E, paths, layers, interaction::SI, eigen_method::EigenMethod=DefaultEigen())
+function earth_mass_to_flavour(U, h, E, paths, layers, params, interaction::Union{SI, NSI, NSI_Standard, NSI_Fermion}, eigen_method::EigenMethod=DefaultEigen())
     H_eff = U * Diagonal(h) * adjoint(U)
     n = length(h)
     T = real(promote_type(eltype(H_eff), eltype(E), eltype(layers.p_density), eltype(layers.n_density)))
     R = Array{T}(undef, length(E), length(paths), n, n)
     for (ie, e) in enumerate(E)
-        matter_matrices = [compute_matter_matrices(H_eff, e, layer, false, interaction, eigen_method) for layer in layers]
+        matter_matrices = [compute_matter_matrices(H_eff, e, layer, false, interaction, params, eigen_method) for layer in layers]
         for (ip, path) in enumerate(paths)
             amp = isempty(path) ? U : path_amplitude(matter_matrices, path, e) * U
             for i in 1:n, β in 1:n
@@ -2321,7 +2322,7 @@ function earth_mass_to_flavour(U, h, E, paths, layers, interaction::SI, eigen_me
     R
 end
 
-function earth_mass_to_flavour(U, h, E, paths, layers, interaction::Vacuum, eigen_method::EigenMethod=DefaultEigen())
+function earth_mass_to_flavour(U, h, E, paths, layers, params, interaction::Vacuum, eigen_method::EigenMethod=DefaultEigen())
     P = abs2.(U)  # P[β, i]
     T = real(promote_type(eltype(P), eltype(E)))
     R = Array{T}(undef, length(E), length(paths), length(h), length(h))
@@ -2393,14 +2394,14 @@ end
 
 function _solar_prob(cfg, E, production, params)
     U, h = _solar_matrices(cfg, params)
-    F = solar_mass_fractions(U, h, E, production, cfg.interaction, cfg.eigen_method)
+    F = solar_mass_fractions(U, h, E, production, params, cfg.interaction, cfg.eigen_method)
     F * transpose(abs2.(U))
 end
 
 function _solar_prob(cfg, E, production, paths, layers, params)
     U, h = _solar_matrices(cfg, params)
-    F = solar_mass_fractions(U, h, E, production, cfg.interaction, cfg.eigen_method)
-    R = earth_mass_to_flavour(U, h, E, paths, layers, cfg.interaction, cfg.eigen_method)
+    F = solar_mass_fractions(U, h, E, production, params, cfg.interaction, cfg.eigen_method)
+    R = earth_mass_to_flavour(U, h, E, paths, layers, params, cfg.interaction, cfg.eigen_method)
     T = promote_type(eltype(F), eltype(R))
     P = zeros(T, length(E), length(paths), size(R, 4))
     for β in axes(R, 4), i in axes(R, 3), ip in axes(R, 2), ie in axes(R, 1)

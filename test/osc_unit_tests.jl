@@ -205,9 +205,9 @@ using StaticArrays
         layer = Newtrinos.osc.Layer(6371.0, 2.0, 1.5) # radius earth and example proton/neutron densities
         e = 1.5 # energy value
 
-        vecs, vals = Newtrinos.osc.compute_matter_matrices(H_eff, e, layer, false, Newtrinos.osc.SI())
-        vecs_anti, vals_anti = Newtrinos.osc.compute_matter_matrices(H_eff, e, layer, true, Newtrinos.osc.SI())
-        static_vecs, static_vals = Newtrinos.osc.compute_matter_matrices(static_H_eff, e, layer, false, Newtrinos.osc.SI())
+        vecs, vals = Newtrinos.osc.compute_matter_matrices(H_eff, e, layer, false, Newtrinos.osc.SI(), (;))
+        vecs_anti, vals_anti = Newtrinos.osc.compute_matter_matrices(H_eff, e, layer, true, Newtrinos.osc.SI(), (;))
+        static_vecs, static_vals = Newtrinos.osc.compute_matter_matrices(static_H_eff, e, layer, false, Newtrinos.osc.SI(), (;))
         @test size(vecs) == (3, 3)
         @test size(vals) == (3,)
         # test compatibility of the two implementations (static vs non-static)
@@ -263,7 +263,7 @@ using StaticArrays
         ]
 
         # test basic/damping propagation
-        mat = Newtrinos.osc.compute_matter_matrices.(Ref(H_eff), e, layers_test, false, Ref(Newtrinos.osc.SI()))
+        mat = Newtrinos.osc.compute_matter_matrices.(Ref(H_eff), e, layers_test, false, Ref(Newtrinos.osc.SI()), Ref((;)))
         osc1 = Newtrinos.osc.osc_reduce(mat, paths_test[1], e, Newtrinos.osc.Damping())
         osc2 = Newtrinos.osc.osc_reduce(mat, paths_test[2], e, Newtrinos.osc.Damping())
         p = stack((osc1, osc2))
@@ -272,8 +272,8 @@ using StaticArrays
         @test p == expected
 
         # test decoherent propagation
-        U1, h1 = Newtrinos.osc.compute_matter_matrices(H_eff, e, layer, false, Newtrinos.osc.SI())
-        U2, h2 = Newtrinos.osc.compute_matter_matrices(H_eff, e, layer2, false, Newtrinos.osc.SI())
+        U1, h1 = Newtrinos.osc.compute_matter_matrices(H_eff, e, layer, false, Newtrinos.osc.SI(), (;))
+        U2, h2 = Newtrinos.osc.compute_matter_matrices(H_eff, e, layer2, false, Newtrinos.osc.SI(), (;))
         matter_U = [U1, U2]; matter_h = [h1, h2]
 
         function manual_decoherent(path_segs)

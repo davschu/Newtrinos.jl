@@ -24,7 +24,7 @@ function shell_mass_fractions(osc, params, e, x0; n_shells=40000)
     edges = range(x0, 1.0, length=n_shells + 1)
     mids = 0.5 .* (edges[1:end-1] .+ edges[2:end])
     layers = [Newtrinos.osc.Layer(0.0, ne_sun(x), 0.5 * ne_sun(x)) for x in mids]
-    mm = [Newtrinos.osc.compute_matter_matrices(H_eff, e, l, false, Newtrinos.osc.SI()) for l in layers]
+    mm = [Newtrinos.osc.compute_matter_matrices(H_eff, e, l, false, Newtrinos.osc.SI(), (;)) for l in layers]
     path = [Newtrinos.osc.Path(step(edges) * R_SUN_KM, i) for i in eachindex(layers)]
     S = Newtrinos.osc.path_amplitude(mm, path, e)
     abs2.(U' * S[:, 1])
@@ -40,13 +40,13 @@ end
 
     @testset "Mass fractions" begin
         E = [0.1, 1.0, 5.0, 10.0, 15.0] .* 1e-3
-        F = Newtrinos.osc.solar_mass_fractions(Newtrinos.osc._solar_matrices(osc_si.cfg, p)..., E, prod, Newtrinos.osc.SI())
+        F = Newtrinos.osc.solar_mass_fractions(Newtrinos.osc._solar_matrices(osc_si.cfg, p)..., E, prod, (;), Newtrinos.osc.SI())
         @test size(F) == (5, 3)
         @test all(sum(F, dims=2) .≈ 1)
         # νe content in ν3: two-flavour θ₁₃ matter angle with V = 2√2 G_F nₑ E, Δm²_ee = c₁₂²Δm²₃₁ + s₁₂²Δm²₃₂
         x0 = 0.05
         prod0 = (; ne = [ne_sun(x0)], nn = [0.5 * ne_sun(x0)], w = [1.0])
-        F0 = Newtrinos.osc.solar_mass_fractions(Newtrinos.osc._solar_matrices(osc_si.cfg, p)..., E, prod0, Newtrinos.osc.SI())
+        F0 = Newtrinos.osc.solar_mass_fractions(Newtrinos.osc._solar_matrices(osc_si.cfg, p)..., E, prod0, (;), Newtrinos.osc.SI())
         V = 2 * Newtrinos.osc.A * ne_sun(x0) .* E .* 1e9
         Δm²ee = p.Δm²₃₁ - s12² * p.Δm²₂₁
         c2θ13m = @. (cos(2p.θ₁₃) - V / Δm²ee) / sqrt((cos(2p.θ₁₃) - V / Δm²ee)^2 + sin(2p.θ₁₃)^2)
@@ -55,7 +55,7 @@ end
         @test F[1, 1] ≈ c13² * (1 - s12²) rtol=0.02
         @test F[5, 2] > 0.9
         # vacuum interaction: |U_ei|²
-        Fv = Newtrinos.osc.solar_mass_fractions(U, [0.0, p.Δm²₂₁, p.Δm²₃₁], E, prod, Newtrinos.osc.Vacuum())
+        Fv = Newtrinos.osc.solar_mass_fractions(U, [0.0, p.Δm²₂₁, p.Δm²₃₁], E, prod, (;), Newtrinos.osc.Vacuum())
         @test all(Fv .≈ transpose(abs2.(U[1, :])))
     end
 
@@ -89,14 +89,14 @@ end
         prod0 = (; ne = [ne_sun(x0)], nn = [0.5 * ne_sun(x0)], w = [1.0])
         for E_MeV in (0.3, 2.0, 6.0, 12.0)
             e = E_MeV * 1e-3
-            F = Newtrinos.osc.solar_mass_fractions(U, h, [e], prod0, Newtrinos.osc.SI())
+            F = Newtrinos.osc.solar_mass_fractions(U, h, [e], prod0, (;), Newtrinos.osc.SI())
             @test vec(F) ≈ shell_mass_fractions(osc_si, p, e, x0) atol=2e-3
         end
         # inverted ordering exercises the eigenvalue labelling by continuity
         osc_io = Newtrinos.osc.configure(Newtrinos.osc.OscillationConfig(
             flavour=Newtrinos.osc.ThreeFlavour(ordering=:IO), interaction=Newtrinos.osc.SI()))
         U, h = Newtrinos.osc._solar_matrices(osc_io.cfg, osc_io.params)
-        F = Newtrinos.osc.solar_mass_fractions(U, h, [8e-3], prod0, Newtrinos.osc.SI())
+        F = Newtrinos.osc.solar_mass_fractions(U, h, [8e-3], prod0, (;), Newtrinos.osc.SI())
         @test vec(F) ≈ shell_mass_fractions(osc_io, osc_io.params, 8e-3, x0) atol=2e-3
     end
 
@@ -125,7 +125,7 @@ end
         U, h = Newtrinos.osc._solar_matrices(osc_si.cfg, p)
         slab = StructArray{Newtrinos.osc.Layer}((radius=[6371.0], p_density=[2.5], n_density=[2.6]))
         L = 3000.0
-        R = Newtrinos.osc.earth_mass_to_flavour(U, h, [8e-3], VectorOfVectors{Newtrinos.osc.Path}([[Newtrinos.osc.Path(L, 1)]]), slab, Newtrinos.osc.SI())
+        R = Newtrinos.osc.earth_mass_to_flavour(U, h, [8e-3], VectorOfVectors{Newtrinos.osc.Path}([[Newtrinos.osc.Path(L, 1)]]), slab, (;), Newtrinos.osc.SI())
         e = 8e-3
         V = Newtrinos.osc.A * e * 1e9 .* Diagonal([2 * 2.5 - 2.6, -2.6, -2.6])
         S = exp(-1im * Newtrinos.osc.F_units * L / e * Matrix(U * Diagonal(h) * U' + V))
